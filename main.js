@@ -122,6 +122,7 @@ const PATH_DEV = __dirname;
 // Cesta k permanentním uživatelským datům (nepřepsána updatem)
 const PATH_USERDATA = path.join(process.env.APPDATA || os.homedir(), 'idpk-palubni-pocitac', 'userdata');
 const CUSTOM_ROUTES_CACHE = new Map();
+const _RESOLVED_GTFS_JSON_CACHE = new Map();
 try {
     const fsRef = require('fs');
     const customDataPath = path.join(PATH_USERDATA, 'data');
@@ -319,13 +320,22 @@ ipcMain.handle('purge-custom-route-cache', async (event, { lineNum, id } = {}) =
     try {
         if (!lineNum && !id) {
             CUSTOM_ROUTES_CACHE.clear();
+            _RESOLVED_GTFS_JSON_CACHE.clear();
         } else {
-            if (id) CUSTOM_ROUTES_CACHE.delete(String(id));
+            if (id) {
+                CUSTOM_ROUTES_CACHE.delete(String(id));
+                _RESOLVED_GTFS_JSON_CACHE.delete(String(id));
+            }
             if (lineNum) {
                 const cleanStr = String(lineNum).trim();
                 for (const [k, v] of CUSTOM_ROUTES_CACHE.entries()) {
                     if (v && (v.lineNum === cleanStr || String(k).includes(cleanStr))) {
                         CUSTOM_ROUTES_CACHE.delete(k);
+                    }
+                }
+                for (const k of _RESOLVED_GTFS_JSON_CACHE.keys()) {
+                    if (String(k).includes(cleanStr)) {
+                        _RESOLVED_GTFS_JSON_CACHE.delete(k);
                     }
                 }
             }
@@ -1282,6 +1292,293 @@ function normalizeJsonRouteTrips(rawJson, defaultRouteNum = '') {
     return resultTrips;
 }
 
+function interpolateMissingTimesSync(stops) {
+    if (!Array.isArray(stops) || stops.length === 0) return stops;
+    let lastTimeInMins = -1;
+    for (let i = 0; i < stops.length; i++) {
+        if (stops[i].time) {
+            const parts = String(stops[i].time).split(':');
+            lastTimeInMins = (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+        } else {
+            let nextTimeInMins = null;
+            let nextIndex = i;
+            for (let j = i + 1; j < stops.length; j++) {
+                if (stops[j].time) {
+                    const parts = String(stops[j].time).split(':');
+                    nextTimeInMins = (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+                    nextIndex = j;
+                    break;
+                }
+            }
+            if (nextTimeInMins !== null && lastTimeInMins >= 0) {
+                let targetNext = nextTimeInMins;
+                if (targetNext < lastTimeInMins) targetNext += 1440;
+                const diff = targetNext - lastTimeInMins;
+                const steps = nextIndex - i + 1;
+                const currentMins = Math.round(lastTimeInMins + (diff / steps));
+                lastTimeInMins = currentMins;
+                const h = Math.floor(currentMins / 60) % 24;
+                const m = ((currentMins % 60) + 60) % 60;
+                stops[i].time = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            } else if (lastTimeInMins >= 0) {
+                lastTimeInMins += 2;
+                const h = Math.floor(lastTimeInMins / 60) % 24;
+                const m = ((lastTimeInMins % 60) + 60) % 60;
+                stops[i].time = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            }
+        }
+    }
+    return stops;
+}
+
+function extractGtfsTripsForRouteIds(dbInstance, routeIds) {
+    const ids = (Array.isArray(routeIds) ? routeIds : [routeIds]).map(x => String(x || '').trim()).filter(Boolean);
+    if (!dbInstance || ids.length === 0) return [];
+    const ph = ids.map((_, idx) => `$r${idx}`).join(',');
+    const bindObj = {};
+    ids.forEach((id, idx) => { bindObj[`$r${idx}`] = id; });
+
+    const rawTrips = [];
+    try {
+        const tStmt = dbInstance.prepare(`SELECT trip_id, route_id, COALESCE(spoj_cislo, '') as spoj_cislo, COALESCE(trip_headsign, '') as trip_headsign FROM trips WHERE route_id IN (${ph})`);
+        tStmt.bind(bindObj);
+        while (tStmt.step()) rawTrips.push(tStmt.getAsObject());
+        tStmt.free();
+    } catch (_) { return []; }
+    if (rawTrips.length === 0) return [];
+
+    const parsedTrips = [];
+    const seenTripSig = new Set();
+    const sStmt = dbInstance.prepare("SELECT s.name, COALESCE(s.zone_id, '') as zone_id, CASE WHEN st.pickup_type = '3' THEN 1 ELSE 0 END as req, COALESCE(NULLIF(st.departure_time, ''), st.arrival_time, '') as dep_time FROM stop_times st JOIN stops s ON st.stop_id = s.stop_id WHERE st.trip_id = $t ORDER BY st.stop_sequence ASC");
+
+    for (const t of rawTrips) {
+        const stopsList = [];
+        try {
+            sStmt.bind({ $t: t.trip_id });
+            while (sStmt.step()) {
+                const row = sStmt.getAsObject();
+                const sName = cleanStr(row.name);
+                if (!sName) continue;
+                const rawZone = cleanStr(row.zone_id);
+                const zClean = rawZone.split(/[,;]+/).map(z => z.trim().replace(/^P/i, '')).filter(z => z.length > 0).join(',') || '1';
+                const timeHHMM = formatGtfsTimeHHMM(row.dep_time);
+                stopsList.push({ name: sName, zone: zClean, req: Boolean(row.req), time: timeHHMM });
+            }
+            sStmt.reset();
+        } catch (_) { }
+        if (stopsList.length < 2) continue;
+        interpolateMissingTimesSync(stopsList);
+
+        const spojNum = parseInt(t.spoj_cislo, 10) || 0;
+        const sig = `${spojNum}::${stopsList.map(x => `${x.name}@${x.time}`).join('>')}`;
+        if (seenTripSig.has(sig)) continue;
+        seenTripSig.add(sig);
+
+        parsedTrips.push({
+            no: spojNum,
+            headsign: cleanStr(t.trip_headsign) || stopsList[stopsList.length - 1].name,
+            firstTime: stopsList[0].time || '99:99',
+            stops: stopsList
+        });
+    }
+    sStmt.free();
+    if (parsedTrips.length === 0) return [];
+
+    parsedTrips.sort((a, b) => {
+        if (a.no > 0 && b.no > 0 && a.no !== b.no) return a.no - b.no;
+        return (a.firstTime || '').localeCompare(b.firstTime || '');
+    });
+
+    const usedNos = new Set();
+    let autoNo = 1;
+    parsedTrips.forEach(tr => {
+        let n = tr.no;
+        if (!n || n <= 0 || usedNos.has(n)) {
+            while (usedNos.has(autoNo)) autoNo++;
+            n = autoNo;
+        }
+        usedNos.add(n);
+        tr.no = n;
+    });
+    return parsedTrips;
+}
+
+function buildCustomStopLookup(customStops) {
+    const byExact = new Map();
+    const byCanon = new Map();
+    const list = [];
+    for (const raw of (Array.isArray(customStops) ? customStops : [])) {
+        if (!raw) continue;
+        const name = String(Array.isArray(raw) ? raw[0] : (raw.n || raw.name || raw.orig || '')).trim();
+        if (!name) continue;
+        const audio = Array.isArray(raw) ? '' : ((raw.snd && raw.snd.name) ? raw.snd.name : (raw.audio_file || raw.audio || ''));
+        const zone = Array.isArray(raw) ? cleanZones(raw[1] || '1') : cleanZones(raw.z || raw.zone || '1');
+        const req = Array.isArray(raw) ? Boolean(raw[2]) : Boolean(raw.req || raw.type === 'z');
+        const entry = { name, audio, zone, req, canon: canonicalizeStopName(name) };
+        list.push(entry);
+        const low = name.toLowerCase();
+        if (!byExact.has(low)) byExact.set(low, entry);
+        const sh = shortenStopName(name).toLowerCase();
+        if (sh && !byExact.has(sh)) byExact.set(sh, entry);
+        if (entry.canon && !byCanon.has(entry.canon)) byCanon.set(entry.canon, entry);
+    }
+    const match = (gtfsName) => {
+        const low = String(gtfsName || '').trim().toLowerCase();
+        if (byExact.has(low)) return byExact.get(low);
+        const sh = shortenStopName(gtfsName).toLowerCase();
+        if (byExact.has(sh)) return byExact.get(sh);
+        const cn = canonicalizeStopName(gtfsName);
+        if (byCanon.has(cn)) return byCanon.get(cn);
+        for (const item of list) {
+            if (item.canon && cn && matchCanonicalStops(item.canon, cn)) return item;
+        }
+        return null;
+    };
+    return { list, match };
+}
+
+async function resolveRealGtfsTripsForCustom(routeMeta = {}, customStops = []) {
+    try {
+        const rawType = String(routeMeta.type || '').trim().toLowerCase();
+        if (rawType === 'fiktivni') return [];
+
+        const rawNum = String(routeMeta.num || routeMeta.line || '').trim();
+        const cleanNum = cleanLineDisplay(rawNum).replace(/\D/g, '').replace(/^0+/, '');
+        const gtfsHint = String(routeMeta.gtfs_route_id || routeMeta.license || '').trim();
+        if (!cleanNum && !gtfsHint) return [];
+
+        await ensureGtfsCache();
+        const dbs = [];
+        if (idpkDb) dbs.push({ db: idpkDb, scope: 'idpk' });
+        if (crDb || fs.existsSync(getCrDbPath())) {
+            await ensureCrCache();
+            if (crDb) dbs.push({ db: crDb, scope: 'cr' });
+        }
+        if (dbs.length === 0) return [];
+
+        const stopLookup = buildCustomStopLookup(customStops);
+        const routeNameLow = String(routeMeta.name || '').toLowerCase();
+        let bestCandidate = null;
+        let bestScore = -1;
+
+        for (const { db } of dbs) {
+            const groups = new Map();
+            try {
+                let rows = [];
+                if (gtfsHint) {
+                    const st1 = db.prepare("SELECT route_id, route_short_name, route_long_name FROM routes WHERE route_id = $h OR route_short_name = $h");
+                    st1.bind({ $h: gtfsHint });
+                    while (st1.step()) rows.push(st1.getAsObject());
+                    st1.free();
+                }
+                if (rows.length === 0 && cleanNum) {
+                    const st2 = db.prepare("SELECT route_id, route_short_name, route_long_name FROM routes WHERE (route_type = '3' OR route_type = 3) AND (route_short_name = $exact OR route_short_name LIKE $ends)");
+                    st2.bind({ $exact: cleanNum, $ends: `%${cleanNum}` });
+                    while (st2.step()) {
+                        const r = st2.getAsObject();
+                        const rShort = cleanStr(r.route_short_name);
+                        const extracted = rShort.length >= 5 ? rShort.slice(-3).replace(/^0+/, '') : rShort.replace(/^0+/, '');
+                        if (extracted === cleanNum || rShort === cleanNum) {
+                            rows.push(r);
+                        }
+                    }
+                    st2.free();
+                }
+
+                for (const r of rows) {
+                    const key = `${cleanStr(r.route_short_name)}::${cleanStr(r.route_long_name)}`;
+                    if (!groups.has(key)) {
+                        groups.set(key, { shortName: cleanStr(r.route_short_name), longName: cleanStr(r.route_long_name), routeIds: [] });
+                    }
+                    groups.get(key).routeIds.push(r.route_id);
+                }
+
+                for (const grp of groups.values()) {
+                    const trips = extractGtfsTripsForRouteIds(db, grp.routeIds);
+                    if (trips.length === 0) continue;
+
+                    const uniqueGtfsStops = new Set();
+                    for (const tr of trips) {
+                        for (const s of tr.stops) uniqueGtfsStops.add(s.name);
+                    }
+                    let overlap = 0;
+                    for (const gs of uniqueGtfsStops) {
+                        if (stopLookup.match(gs)) overlap++;
+                    }
+                    const minNeeded = stopLookup.list.length >= 3 ? 2 : (stopLookup.list.length > 0 ? 1 : 0);
+                    if (stopLookup.list.length > 0 && overlap < minNeeded && groups.size > 1) continue;
+                    if (stopLookup.list.length > 0 && overlap === 0 && !gtfsHint) continue;
+
+                    let score = overlap * 100 + Math.min(trips.length, 50);
+                    if (routeNameLow && grp.longName && routeNameLow.includes(grp.longName.toLowerCase().slice(0, 8))) score += 40;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestCandidate = trips;
+                    }
+                }
+            } catch (e) {
+                console.warn('[resolveRealGtfsTripsForCustom]', e.message);
+            }
+        }
+
+        if (!bestCandidate || bestCandidate.length === 0) return [];
+
+        return bestCandidate.map(tr => {
+            const mappedStops = tr.stops.map(st => {
+                const matchedCustom = stopLookup.match(st.name);
+                return {
+                    name: st.name,
+                    zone: matchedCustom && matchedCustom.zone ? matchedCustom.zone : (st.zone || '1'),
+                    time: st.time || '',
+                    type: (st.req || (matchedCustom && matchedCustom.req)) ? 'z' : 'n',
+                    audio: matchedCustom && matchedCustom.audio ? matchedCustom.audio : ''
+                };
+            });
+            return {
+                spoj: tr.no,
+                smer: mappedStops[mappedStops.length - 1].name,
+                odjezd: mappedStops[0].time || tr.firstTime || '08:00',
+                zastavky: mappedStops
+            };
+        });
+    } catch (e) {
+        console.warn('[resolveRealGtfsTripsForCustom err]', e);
+        return [];
+    }
+}
+
+async function loadJsonDataAsync(jsonId) {
+    try {
+        let p = getUniversalPath('data', `${jsonId}.json`);
+        if (!p) {
+            const resolvedId = getJsonRouteId(jsonId);
+            if (resolvedId) p = getUniversalPath('data', `${resolvedId}.json`);
+        }
+        if (p && fs.existsSync(p)) {
+            const content = fs.readFileSync(p, 'utf-8');
+            const parsed = JSON.parse(content);
+            if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.trips) && parsed.trips.length > 0) {
+                return normalizeJsonRouteTrips(parsed, jsonId);
+            }
+            const cacheKey = `${p}::${fs.statSync(p).mtimeMs}`;
+            if (_RESOLVED_GTFS_JSON_CACHE.has(cacheKey)) {
+                return _RESOLVED_GTFS_JSON_CACHE.get(cacheKey);
+            }
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && String(parsed.type || '').toLowerCase() !== 'fiktivni') {
+                const resolved = await resolveRealGtfsTripsForCustom(parsed, parsed.stops || []);
+                if (resolved.length > 0) {
+                    _RESOLVED_GTFS_JSON_CACHE.set(cacheKey, resolved);
+                    return resolved;
+                }
+            }
+            return normalizeJsonRouteTrips(parsed, jsonId);
+        }
+    } catch (e) {
+        console.error('[loadJsonDataAsync] Chyba:', e);
+    }
+    return [];
+}
+
 function loadJsonData(jsonId) {
     try {
         let p = getUniversalPath('data', `${jsonId}.json`);
@@ -1670,6 +1967,24 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         });
                     }
 
+                    const resolvedCustomTrips = textFileTrips.length === 0
+                        ? await resolveRealGtfsTripsForCustom({ num: cleanNum, name: routeName, type: 'realna', source: 'custom' }, parsedStops)
+                        : [];
+
+                    if (trips.length === 0 && resolvedCustomTrips.length > 0) {
+                        resolvedCustomTrips.forEach(rt => {
+                            const sNo = rt.spoj;
+                            trips.push({
+                                tripId: `custom:::${customRouteKey}:::${sNo}`,
+                                spojNum: sNo,
+                                start: rt.zastavky[0].name,
+                                dest: rt.smer,
+                                time: rt.odjezd,
+                                stops: rt.zastavky
+                            });
+                        });
+                    }
+
                     if (trips.length > 0) {
                         const startsSet = new Set();
                         const destsMap = {};
@@ -1911,7 +2226,7 @@ async function getHeadsign(tripId) {
     }
     const jsonInfo = parseJsonTripId(tripId);
     if (jsonInfo) {
-        const data = loadJsonData(jsonInfo.jsonId);
+        const data = await loadJsonDataAsync(jsonInfo.jsonId);
         const trip = data.find(t => t.spoj === jsonInfo.spojNum);
         return trip ? formatStopForDisplay(trip.smer) : "";
     }
@@ -2081,7 +2396,7 @@ async function getGtfsStopsForTrip(tripId, forceSilent = false) {
 
     const jsonInfo = parseJsonTripId(tripId);
     if (jsonInfo) {
-        const data = loadJsonData(jsonInfo.jsonId);
+        const data = await loadJsonDataAsync(jsonInfo.jsonId);
         const trip = data.find(t => t.spoj === jsonInfo.spojNum);
         if (trip && Array.isArray(trip.zastavky)) {
             const sStops = trip.zastavky.map(z => ({
@@ -2093,6 +2408,7 @@ async function getGtfsStopsForTrip(tripId, forceSilent = false) {
                 isPhoneDemand: false,
                 audio: forceSilent ? "" : ((z.snd && z.snd.name) ? z.snd.name : (z.audio || ""))
             }));
+            await interpolateMissingTimes(sStops);
             if (forceSilent) sStops.isSilentRoute = true;
             return sStops;
         }
@@ -2338,7 +2654,7 @@ ipcMain.handle('gtfs-get-start-stops', async (event, routeId) => {
     }
     let jsonId = getJsonRouteId(routeId);
     if (jsonId) {
-        const data = loadJsonData(jsonId);
+        const data = await loadJsonDataAsync(jsonId);
         const starts = new Set();
         data.forEach(t => { if (t.zastavky && t.zastavky.length > 0) starts.add(shortenStopName(t.zastavky[0].name)); });
         return Array.from(starts).sort();
@@ -2379,7 +2695,7 @@ ipcMain.handle('gtfs-get-destinations-from-start', async (event, { routeId, star
     }
     let jsonId = getJsonRouteId(routeId);
     if (jsonId) {
-        const data = loadJsonData(jsonId);
+        const data = await loadJsonDataAsync(jsonId);
         const dests = new Set();
         const canonStart = canonicalizeStopName(startStopName);
         data.forEach(t => {
@@ -2459,7 +2775,7 @@ ipcMain.handle('gtfs-get-final-trips', async (event, { routeId, startStopName, h
     let jsonId = getJsonRouteId(routeId);
     if (jsonId) {
         const rawJson = typeof loadRawJsonRoute === 'function' ? loadRawJsonRoute(jsonId) : null;
-        const data = loadJsonData(jsonId);
+        const data = await loadJsonDataAsync(jsonId);
         const results = [];
         const cleanNum = cleanLineDisplay(rawJson ? (rawJson.num || jsonId) : jsonId);
         const canonStart = canonicalizeStopName(startStopName);
@@ -3434,79 +3750,8 @@ ipcMain.handle('gtfs-editor-load-route', async (event, { routeIds, scope } = {})
         await ensureGtfsCache();
         if (scope === 'cr') await ensureCrCache();
         const dbInstance = (scope === 'cr') ? crDb : idpkDb;
-        const ids = (Array.isArray(routeIds) ? routeIds : [routeIds]).map(x => String(x || '').trim()).filter(Boolean);
-        if (!dbInstance || ids.length === 0) return null;
-
-        const ph = ids.map((_, idx) => `$r${idx}`).join(',');
-        const bindObj = {};
-        ids.forEach((id, idx) => { bindObj[`$r${idx}`] = id; });
-
-        const rawTrips = [];
-        try {
-            const tStmt = dbInstance.prepare(`SELECT trip_id, route_id, COALESCE(spoj_cislo, '') as spoj_cislo, COALESCE(trip_headsign, '') as trip_headsign FROM trips WHERE route_id IN (${ph})`);
-            tStmt.bind(bindObj);
-            while (tStmt.step()) rawTrips.push(tStmt.getAsObject());
-            tStmt.free();
-        } catch (eT) {
-            console.error('[gtfs-editor-load-route trips]', eT);
-            return null;
-        }
-        if (rawTrips.length === 0) return null;
-
-        const parsedTrips = [];
-        const seenTripSig = new Set();
-        const sStmt = dbInstance.prepare("SELECT s.name, COALESCE(s.zone_id, '') as zone_id, CASE WHEN st.pickup_type = '3' THEN 1 ELSE 0 END as req, COALESCE(NULLIF(st.departure_time, ''), st.arrival_time, '') as dep_time FROM stop_times st JOIN stops s ON st.stop_id = s.stop_id WHERE st.trip_id = $t ORDER BY st.stop_sequence ASC");
-
-        for (const t of rawTrips) {
-            const stopsList = [];
-            try {
-                sStmt.bind({ $t: t.trip_id });
-                while (sStmt.step()) {
-                    const row = sStmt.getAsObject();
-                    const sName = cleanStr(row.name);
-                    if (!sName) continue;
-                    const rawZone = cleanStr(row.zone_id);
-                    const zClean = rawZone.split(/[,;]+/).map(z => z.trim().replace(/^P/i, '')).filter(z => z.length > 0).join(',') || '1';
-                    const timeHHMM = formatGtfsTimeHHMM(row.dep_time);
-                    stopsList.push({ name: sName, zone: zClean, req: Boolean(row.req), time: timeHHMM });
-                }
-                sStmt.reset();
-            } catch (_) { }
-            if (stopsList.length < 2) continue;
-
-            const spojNum = parseInt(t.spoj_cislo, 10) || 0;
-            const sig = `${spojNum}::${stopsList.map(x => `${x.name}@${x.time}`).join('>')}`;
-            if (seenTripSig.has(sig)) continue;
-            seenTripSig.add(sig);
-
-            parsedTrips.push({
-                no: spojNum,
-                headsign: cleanStr(t.trip_headsign) || stopsList[stopsList.length - 1].name,
-                firstTime: stopsList[0].time || '99:99',
-                stops: stopsList
-            });
-        }
-        sStmt.free();
-        if (parsedTrips.length === 0) return null;
-
-        // Seřadit podle čísla spoje (pokud je v GTFS), případně podle času prvního odjezdu
-        parsedTrips.sort((a, b) => {
-            if (a.no > 0 && b.no > 0 && a.no !== b.no) return a.no - b.no;
-            return (a.firstTime || '').localeCompare(b.firstTime || '');
-        });
-
-        // Pokud spoje nemají spoj_cislo, očíslujeme 1..N; jinak zajistíme unikátní čísla
-        const usedNos = new Set();
-        let autoNo = 1;
-        parsedTrips.forEach(tr => {
-            let n = tr.no;
-            if (!n || n <= 0 || usedNos.has(n)) {
-                while (usedNos.has(autoNo)) autoNo++;
-                n = autoNo;
-            }
-            usedNos.add(n);
-            tr.no = n;
-        });
+        const parsedTrips = extractGtfsTripsForRouteIds(dbInstance, routeIds);
+        if (!parsedTrips || parsedTrips.length === 0) return null;
 
         // Vybudovat deduplikovaný seznam zastávek napříč všemi větvemi (začíná nejdelším spojem)
         const stopByName = new Map();

@@ -3747,12 +3747,46 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     };
   }
   function commit(o, prev) { if (prev) S.lines[S.lines.indexOf(prev)] = o; else S.lines.unshift(o); setStatus(false); emit('line-save', { line: o }); home(); selTab('mine'); renderMine(o.id); renderComm(); }
-  $('ed-save').onclick = () => {
+  $('ed-save').onclick = async () => {
     const stops = (E.stops || []).filter((s) => s && (s.n || '').trim());
     if (E && E.mode === 'manual') {
       if (stops.length < 2) return toast('warn', 'Málo zastávek', 'Linka potřebuje alespoň dvě pojmenované zastávky.');
       const validTrips = (E.trips || []).filter((t) => t && Array.isArray(t.items) && t.items.length >= 2);
-      if (!validTrips.length) return toast('warn', 'Chybí spoj', 'Před uložením vlastní linky musíte vytvořit alespoň jeden spoj. Klikněte níže na „Vytvořit spoj“.');
+      if (!validTrips.length && E.type === 'fiktivni') return toast('warn', 'Chybí spoj', 'Před uložením vlastní linky musíte vytvořit alespoň jeden spoj. Klikněte níže na „Vytvořit spoj“.');
+    }
+    if (E && E.type !== 'fiktivni' && E.num && (!Array.isArray(E.trips) || E.trips.length === 0)) {
+      try {
+        const hits = await gtfsSearch(String(E.num).trim());
+        const numClean = String(E.num).trim().replace(/\D/g, '').replace(/^0+/, '');
+        const stopNamesLow = new Set(stops.map((s) => String(s.n || '').trim().toLowerCase()));
+        let bestHit = null;
+        let bestScore = -1;
+        for (const h of (hits || [])) {
+          const hNum = String(h.num || '').trim().replace(/\D/g, '').replace(/^0+/, '');
+          if (numClean && hNum !== numClean) continue;
+          const hStops = (h.stops || []).map((x) => String(Array.isArray(x) ? x[0] : (x.n || x.name || x)).trim().toLowerCase());
+          const overlap = hStops.filter((nm) => stopNamesLow.has(nm)).length;
+          if (overlap > bestScore) { bestScore = overlap; bestHit = h; }
+        }
+        if (bestHit && bestScore >= Math.min(2, stops.length)) {
+          const loaded = await gtfsLoadRoute(bestHit);
+          if (loaded && Array.isArray(loaded.trips) && loaded.trips.length > 0) {
+            const loadedById = new Map((loaded.stops || []).map((ls) => [String(ls.id), String(ls.n || '').trim().toLowerCase()]));
+            const localByLow = new Map(stops.map((ls) => [String(ls.n || '').trim().toLowerCase(), ls]));
+            const mappedTrips = loaded.trips.map((tr) => ({
+              ...tr,
+              items: (tr.items || []).map((it) => {
+                const nmLow = loadedById.get(String(it.s)) || '';
+                const locStop = localByLow.get(nmLow);
+                return locStop ? { ...it, s: locStop.id } : null;
+              }).filter(Boolean)
+            })).filter((tr) => tr.items.length >= 2);
+            if (mappedTrips.length > 0) {
+              E.trips = mappedTrips;
+            }
+          }
+        }
+      } catch (_) { }
     }
     const o = buildLine();
     const missing = o.stops.length - annOf(o);
