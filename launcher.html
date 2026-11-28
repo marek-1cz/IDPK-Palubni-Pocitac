@@ -2232,6 +2232,21 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     scan(IDPK, 'idpk'); if (S.gtfsCR) scan(CRLINES, 'cr');
     return out;
   }
+  async function gtfsLoadRoute(r) {
+    if (window.__customGtfsLoadRoute && r && (r.routeIds || r.gtfs_route_id)) {
+      try {
+        const res = await window.__customGtfsLoadRoute({
+          routeIds: r.routeIds || [r.gtfs_route_id],
+          scope: r.scope || 'idpk'
+        });
+        if (res && Array.isArray(res.stops) && res.stops.length > 0) return res;
+      } catch (e) {
+        console.error('[customGtfsLoadRoute]', e);
+      }
+    }
+    const stops = mkStops((r && r.stops) || []);
+    return { stops, trips: [] };
+  }
   async function gtfsDownload(cb) {
     if (window.__customGtfsDownload) {
       try {
@@ -3122,27 +3137,39 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
       e.stopPropagation();
       commGet(b.dataset.commDl);
     }));
-    $$('#g-results [data-i]').forEach((b) => (b.onclick = () => {
+    $$('#g-results [data-i]').forEach((b) => (b.onclick = async () => {
       const r = gRes[+b.dataset.i];
       if (!r) return;
       const fromStop = r.from || (r.stops && r.stops[0] ? (r.stops[0].name || r.stops[0].n || (Array.isArray(r.stops[0]) ? r.stops[0][0] : r.stops[0])) : '');
       const toStop = r.to || (r.stops && r.stops.length ? (r.stops[r.stops.length - 1].name || r.stops[r.stops.length - 1].n || (Array.isArray(r.stops[r.stops.length - 1]) ? r.stops[r.stops.length - 1][0] : r.stops[r.stops.length - 1])) : '');
-      const autoJrName = (fromStop && toStop && fromStop !== toStop) ? `${fromStop} – ${toStop}` : (r.name || ('Linka ' + (r.num || '')));
+      const autoJrName = (fromStop && toStop && fromStop !== lastStopFallback(fromStop, toStop)) ? `${fromStop} – ${toStop}` : (r.name || ('Linka ' + (r.num || '')));
+      function lastStopFallback(a, b) { return a === b ? a : ''; }
       const routeName = (r.name && !r.name.startsWith('Linka ') && r.name !== String(r.num)) ? r.name : autoJrName;
-      const doPick = () => {
+      const doPick = async () => {
+        const loaded = await gtfsLoadRoute(r);
+        const pickedStops = (loaded.stops || []).map((s) => ({
+          id: s.id || uid(),
+          n: String(s.n != null ? s.n : (s.name != null ? s.name : (Array.isArray(s) ? s[0] : ''))).trim(),
+          orig: String(s.orig != null ? s.orig : (s.n != null ? s.n : (s.name != null ? s.name : (Array.isArray(s) ? s[0] : '')))).trim(),
+          z: String(s.z != null ? s.z : (s.zone != null ? s.zone : (Array.isArray(s) ? (s[1] || '1') : '1'))).trim() || '1',
+          zOrig: String(s.zOrig != null ? s.zOrig : (s.z != null ? s.z : (Array.isArray(s) ? (s[1] || '1') : '1'))).trim() || '1',
+          req: !!(s.req != null ? s.req : (Array.isArray(s) ? s[2] : false)),
+          reqOrig: !!(s.reqOrig != null ? s.reqOrig : (s.req != null ? s.req : (Array.isArray(s) ? s[2] : false))),
+          snd: s.snd || null
+        }));
         openEdit({
           id: null,
           num: r.num || '',
           license: r.license || '',
           gtfs_route_id: r.gtfs_route_id || (r.routeIds && r.routeIds[0]) || '',
           name: routeName,
-          from: r.from || fromStop || '',
-          to: r.to || toStop || '',
-          dest: r.to || toStop || '',
+          from: loaded.from || r.from || fromStop || '',
+          to: loaded.to || r.to || toStop || '',
+          dest: loaded.to || r.to || toStop || '',
           source: 'gtfs',
           scope: r.scope || 'idpk',
-          stops: mkStops(r.stops || []),
-          trips: [],
+          stops: pickedStops,
+          trips: Array.isArray(loaded.trips) ? loaded.trips : [],
           type: 'realna',
           voice: 'synt',
           tags: r.scope === 'cr' ? ['Data ČR'] : ['IDPK'],
@@ -3364,6 +3391,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     }
     flowShow('edit');
     renderEdit();
+    renderTrips();
     setStatus(false);
 
     if (E.stops && E.stops.some((s) => !s.snd)) {
@@ -3393,7 +3421,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     if (!Array.isArray(E.stops)) E.stops = [];
     E.stops = E.stops.filter(Boolean);
     const g = E.mode === 'gtfs';
-    $('e-gtfs-head').hidden = !g; $('e-man-head').hidden = g; $('trips-card').hidden = g; $('stop-tools').hidden = g;
+    $('e-gtfs-head').hidden = !g; $('e-man-head').hidden = g; $('trips-card').hidden = g && !(E.trips && E.trips.length > 0); $('stop-tools').hidden = g;
     if (g) {
       $('eg-num').textContent = E.num || '';
       const firstStop = (E.stops && E.stops[0]) ? (E.stops[0].n || '') : '';
@@ -4235,6 +4263,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     setGtfsCR: (on) => { S.gtfsCR = !!on; updateGtfsText(); if (typeof scopeChips === 'function') scopeChips(); },
     setCrDownloaded: (on) => { S.gtfsCR = !!on; updateGtfsText(); if (typeof scopeChips === 'function') scopeChips(); },
     setGtfsSearch: (fn) => { window.__customGtfsSearch = fn; },
+    setGtfsLoadRoute: (fn) => { window.__customGtfsLoadRoute = fn; },
     setGtfsDownload: (fn) => { window.__customGtfsDownload = fn; },
     setStopDb: (list) => { STOPDB.length = 0; if (Array.isArray(list)) STOPDB.push(...list); },
     setAutoMatchAudio: (fn) => { customAutoMatchAudio = fn; },

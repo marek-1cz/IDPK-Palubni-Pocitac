@@ -800,6 +800,10 @@ ipcMain.handle('get-link-files', async () => {
                                 dest = line.replace(/^(směr|smer|trasa|název|nazev):/i, '').trim();
                                 break;
                             }
+                            if (line.toLowerCase().startsWith('spoje:')) {
+                                inStops = false;
+                                continue;
+                            }
                             if (line.toLowerCase().startsWith('zastávky:') || line.toLowerCase().startsWith('zastavky:')) {
                                 inStops = true;
                                 continue;
@@ -1144,13 +1148,18 @@ function normalizeJsonRouteTrips(rawJson, defaultRouteNum = '') {
 
     const stops = (Array.isArray(rawJson.stops) ? rawJson.stops : []).filter(Boolean);
     const stopMap = new Map();
+    const stopNameMap = new Map();
     stops.forEach((s, idx) => {
         const sId = s.id != null ? String(s.id) : String(idx);
         const name = (s.n || s.name || s.orig || '').trim();
         const zone = cleanZones(s.z || s.zone || '1');
         const req = !!s.req;
         const audio = (s.snd && s.snd.name) ? s.snd.name : (s.audio_file || s.audio || '');
-        stopMap.set(sId, { name, zone, req, audio });
+        const entry = { name, zone, req, audio };
+        stopMap.set(sId, entry);
+        if (name && !stopNameMap.has(name.toLowerCase())) {
+            stopNameMap.set(name.toLowerCase(), entry);
+        }
     });
 
     const routeNum = rawJson.num || defaultRouteNum || '';
@@ -1163,7 +1172,8 @@ function normalizeJsonRouteTrips(rawJson, defaultRouteNum = '') {
             const items = Array.isArray(t.items) ? t.items : [];
             const tripStops = [];
             for (const item of items) {
-                const sObj = stopMap.get(String(item.s)) || { name: String(item.s || ''), zone: '1', req: false, audio: '' };
+                const key = String(item.s || '').trim();
+                const sObj = stopMap.get(key) || stopNameMap.get(key.toLowerCase()) || { name: key, zone: '1', req: false, audio: '' };
                 tripStops.push({
                     name: sObj.name,
                     zone: sObj.zone,
@@ -1528,12 +1538,14 @@ async function findRouteId(shortName, exactRouteId = null) {
 ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
     try {
         const lines = fileContent.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-        let targetLinkospoj = ""; let textFileStops = []; let isStopsSection = false;
+        let targetLinkospoj = ""; let textFileStops = []; let textFileTrips = []; let section = '';
         for (let line of lines) {
             if (line.toUpperCase().includes('GTFS-DATA')) continue;
             if (line.startsWith('Linkospoj:') || line.startsWith('Linka:')) { targetLinkospoj = line.replace('Linkospoj:', '').replace('Linka:', '').replace(/"/g, '').trim(); }
-            else if (line.startsWith('Zastávky:')) { isStopsSection = true; }
-            else if (isStopsSection) { if (line.includes('|')) textFileStops.push(line); }
+            else if (line.startsWith('Zastávky:') || line.startsWith('Zastavky:')) { section = 'stops'; }
+            else if (line.startsWith('Spoje:')) { section = 'trips'; }
+            else if (section === 'stops') { if (line.includes('|')) textFileStops.push(line); }
+            else if (section === 'trips') { if (line.includes('|')) textFileTrips.push(line); }
         }
         if (!targetLinkospoj || targetLinkospoj.length < 1) return { error: "Chybný formát Linky" };
 
@@ -1568,7 +1580,8 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
         if (jsonId) {
             const rawJson = typeof loadRawJsonRoute === 'function' ? loadRawJsonRoute(jsonId) : null;
             if (rawJson && rawJson.name) routeName = rawJson.name;
-            const isPureCustom = Boolean(rawJson && (rawJson.is_custom || rawJson.source === 'manual' || rawJson.type === 'fiktivni' || rawJson.source === 'doc'));
+            const hasExplicitTrips = Boolean(rawJson && Array.isArray(rawJson.trips) && rawJson.trips.length > 0);
+            const isPureCustom = Boolean(rawJson && (rawJson.is_custom || rawJson.source === 'manual' || rawJson.source === 'comm' || rawJson.type === 'fiktivni' || rawJson.source === 'doc' || hasExplicitTrips));
             if (!isPureCustom && rawJson && (rawJson.source === 'gtfs' || rawJson.license || rawJson.gtfs_route_id)) {
                 const cand = rawJson.license || rawJson.gtfs_route_id || rawJson.num || linkaNum;
                 const foundGId = await findRouteId(rawJson.num || linkaNum, cand);
@@ -1618,53 +1631,82 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         return { audio, name: display || stopName, zone: cleanZones(zone), time, type };
                     });
 
+                    const parsedStopsByName = new Map();
+                    parsedStops.forEach(ps => {
+                        if (ps && ps.name && !parsedStopsByName.has(ps.name.toLowerCase())) {
+                            parsedStopsByName.set(ps.name.toLowerCase(), ps);
+                        }
+                    });
+
                     const customRouteKey = 'custom_' + cleanLineDisplay(linkaNum).toLowerCase().replace(/[^a-z0-9_-]/g, '_');
                     const cleanNum = cleanLineDisplay(linkaNum);
-                    const start1 = parsedStops[0].name;
-                    const start2 = parsedStops[parsedStops.length - 1].name;
-                    const isBidirectional = parsedStops.length >= 2 && start1 !== start2;
-
-                    const forwardStops = parsedStops.map((s, idx) => {
-                        let t = s.time;
-                        if (!t) {
-                            let m = idx * 3;
-                            let hh = String(6 + Math.floor(m / 60)).padStart(2, '0');
-                            let mm = String(m % 60).padStart(2, '0');
-                            t = `${hh}:${mm}`;
-                        }
-                        return { ...s, time: t };
-                    });
-
-                    const backwardStops = isBidirectional ? parsedStops.slice().reverse().map((s, idx) => {
-                        let m = idx * 3;
-                        let hh = String(7 + Math.floor(m / 60)).padStart(2, '0');
-                        let mm = String(m % 60).padStart(2, '0');
-                        return { ...s, time: `${hh}:${mm}` };
-                    }) : [];
+                    let start1 = parsedStops[0].name;
+                    let start2 = parsedStops[parsedStops.length - 1].name;
+                    let isBidirectional = parsedStops.length >= 2 && start1 !== start2;
 
                     const trips = [];
-                    [1, 3, 5, 7].forEach((sNo, sIdx) => {
-                        const startH = 6 + sIdx * 2;
-                        const tStops = forwardStops.map((st, idx) => {
-                            let m = idx * 3;
-                            let hh = String(startH + Math.floor(m / 60)).padStart(2, '0');
-                            let mm = String(m % 60).padStart(2, '0');
-                            return { ...st, time: `${hh}:${mm}` };
+                    if (textFileTrips.length > 0) {
+                        textFileTrips.forEach((tLine, tIdx) => {
+                            const tParts = tLine.split('|').map(x => x.trim());
+                            const sNo = parseInt(tParts[0], 10) || (tIdx + 1);
+                            const seqRaw = tParts[2] || '';
+                            const tStops = seqRaw.split(';').map(tok => tok.trim()).filter(Boolean).map(tok => {
+                                const atIdx = tok.lastIndexOf('@');
+                                const sName = atIdx > 0 ? tok.slice(0, atIdx).trim() : tok;
+                                const sTime = atIdx > 0 ? tok.slice(atIdx + 1).trim() : '';
+                                const base = parsedStopsByName.get(sName.toLowerCase()) || { name: sName, audio: sName, zone: '1', type: '' };
+                                return { ...base, time: sTime || base.time || '08:00' };
+                            });
+                            if (tStops.length >= 2) {
+                                trips.push({
+                                    tripId: `custom:::${customRouteKey}:::${sNo}`,
+                                    spojNum: sNo,
+                                    start: tStops[0].name,
+                                    dest: tStops[tStops.length - 1].name,
+                                    time: tStops[0].time,
+                                    stops: tStops
+                                });
+                            }
                         });
-                        trips.push({
-                            tripId: `custom:::${customRouteKey}:::${sNo}`,
-                            spojNum: sNo,
-                            start: start1,
-                            dest: start2,
-                            time: tStops[0].time,
-                            stops: tStops
-                        });
-                    });
+                    }
 
-                    if (isBidirectional) {
-                        [2, 4, 6, 8].forEach((sNo, sIdx) => {
-                            const startH = 7 + sIdx * 2;
-                            const tStops = backwardStops.map((st, idx) => {
+                    if (trips.length > 0) {
+                        const startsSet = new Set();
+                        const destsMap = {};
+                        trips.forEach(tr => {
+                            startsSet.add(tr.start);
+                            if (!destsMap[tr.start]) destsMap[tr.start] = [];
+                            if (!destsMap[tr.start].includes(tr.dest)) destsMap[tr.start].push(tr.dest);
+                        });
+                        CUSTOM_ROUTES_CACHE.set(customRouteKey, {
+                            routeId: customRouteKey,
+                            lineNum: cleanNum,
+                            starts: Array.from(startsSet),
+                            destsMap: destsMap,
+                            trips: trips
+                        });
+                    } else {
+                        const forwardStops = parsedStops.map((s, idx) => {
+                            let t = s.time;
+                            if (!t) {
+                                let m = idx * 3;
+                                let hh = String(6 + Math.floor(m / 60)).padStart(2, '0');
+                                let mm = String(m % 60).padStart(2, '0');
+                                t = `${hh}:${mm}`;
+                            }
+                            return { ...s, time: t };
+                        });
+
+                        const backwardStops = isBidirectional ? parsedStops.slice().reverse().map((s, idx) => {
+                            let m = idx * 3;
+                            let hh = String(7 + Math.floor(m / 60)).padStart(2, '0');
+                            let mm = String(m % 60).padStart(2, '0');
+                            return { ...s, time: `${hh}:${mm}` };
+                        }) : [];
+
+                        [1, 3, 5, 7].forEach((sNo, sIdx) => {
+                            const startH = 6 + sIdx * 2;
+                            const tStops = forwardStops.map((st, idx) => {
                                 let m = idx * 3;
                                 let hh = String(startH + Math.floor(m / 60)).padStart(2, '0');
                                 let mm = String(m % 60).padStart(2, '0');
@@ -1673,26 +1715,46 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                             trips.push({
                                 tripId: `custom:::${customRouteKey}:::${sNo}`,
                                 spojNum: sNo,
-                                start: start2,
-                                dest: start1,
+                                start: start1,
+                                dest: start2,
                                 time: tStops[0].time,
                                 stops: tStops
                             });
                         });
-                    }
 
-                    CUSTOM_ROUTES_CACHE.set(customRouteKey, {
-                        routeId: customRouteKey,
-                        lineNum: cleanNum,
-                        starts: isBidirectional ? [start1, start2] : [start1],
-                        destsMap: isBidirectional ? {
-                            [start1]: [start2],
-                            [start2]: [start1]
-                        } : {
-                            [start1]: [start1]
-                        },
-                        trips: trips
-                    });
+                        if (isBidirectional) {
+                            [2, 4, 6, 8].forEach((sNo, sIdx) => {
+                                const startH = 7 + sIdx * 2;
+                                const tStops = backwardStops.map((st, idx) => {
+                                    let m = idx * 3;
+                                    let hh = String(startH + Math.floor(m / 60)).padStart(2, '0');
+                                    let mm = String(m % 60).padStart(2, '0');
+                                    return { ...st, time: `${hh}:${mm}` };
+                                });
+                                trips.push({
+                                    tripId: `custom:::${customRouteKey}:::${sNo}`,
+                                    spojNum: sNo,
+                                    start: start2,
+                                    dest: start1,
+                                    time: tStops[0].time,
+                                    stops: tStops
+                                });
+                            });
+                        }
+
+                        CUSTOM_ROUTES_CACHE.set(customRouteKey, {
+                            routeId: customRouteKey,
+                            lineNum: cleanNum,
+                            starts: isBidirectional ? [start1, start2] : [start1],
+                            destsMap: isBidirectional ? {
+                                [start1]: [start2],
+                                [start2]: [start1]
+                            } : {
+                                [start1]: [start1]
+                            },
+                            trips: trips
+                        });
+                    }
 
                     if (spojNum) {
                         const sNumInt = parseInt(spojNum, 10) || 1;
@@ -3345,6 +3407,142 @@ ipcMain.handle('gtfs-editor-search', async (event, query) => {
     } catch (e) {
         console.error('[gtfs-editor-search]', e);
         return [];
+    }
+});
+
+function formatGtfsTimeHHMM(rawTime) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(rawTime || '').trim());
+    if (!m) return '';
+    let hh = parseInt(m[1], 10) % 24;
+    return String(hh).padStart(2, '0') + ':' + m[2];
+}
+
+ipcMain.handle('gtfs-editor-load-route', async (event, { routeIds, scope } = {}) => {
+    try {
+        await ensureGtfsCache();
+        if (scope === 'cr') await ensureCrCache();
+        const dbInstance = (scope === 'cr') ? crDb : idpkDb;
+        const ids = (Array.isArray(routeIds) ? routeIds : [routeIds]).map(x => String(x || '').trim()).filter(Boolean);
+        if (!dbInstance || ids.length === 0) return null;
+
+        const ph = ids.map((_, idx) => `$r${idx}`).join(',');
+        const bindObj = {};
+        ids.forEach((id, idx) => { bindObj[`$r${idx}`] = id; });
+
+        const rawTrips = [];
+        try {
+            const tStmt = dbInstance.prepare(`SELECT trip_id, route_id, COALESCE(spoj_cislo, '') as spoj_cislo, COALESCE(trip_headsign, '') as trip_headsign FROM trips WHERE route_id IN (${ph})`);
+            tStmt.bind(bindObj);
+            while (tStmt.step()) rawTrips.push(tStmt.getAsObject());
+            tStmt.free();
+        } catch (eT) {
+            console.error('[gtfs-editor-load-route trips]', eT);
+            return null;
+        }
+        if (rawTrips.length === 0) return null;
+
+        const parsedTrips = [];
+        const seenTripSig = new Set();
+        const sStmt = dbInstance.prepare("SELECT s.name, COALESCE(s.zone_id, '') as zone_id, CASE WHEN st.pickup_type = '3' THEN 1 ELSE 0 END as req, COALESCE(NULLIF(st.departure_time, ''), st.arrival_time, '') as dep_time FROM stop_times st JOIN stops s ON st.stop_id = s.stop_id WHERE st.trip_id = $t ORDER BY st.stop_sequence ASC");
+
+        for (const t of rawTrips) {
+            const stopsList = [];
+            try {
+                sStmt.bind({ $t: t.trip_id });
+                while (sStmt.step()) {
+                    const row = sStmt.getAsObject();
+                    const sName = cleanStr(row.name);
+                    if (!sName) continue;
+                    const rawZone = cleanStr(row.zone_id);
+                    const zClean = rawZone.split(/[,;]+/).map(z => z.trim().replace(/^P/i, '')).filter(z => z.length > 0).join(',') || '1';
+                    const timeHHMM = formatGtfsTimeHHMM(row.dep_time);
+                    stopsList.push({ name: sName, zone: zClean, req: Boolean(row.req), time: timeHHMM });
+                }
+                sStmt.reset();
+            } catch (_) { }
+            if (stopsList.length < 2) continue;
+
+            const spojNum = parseInt(t.spoj_cislo, 10) || 0;
+            const sig = `${spojNum}::${stopsList.map(x => `${x.name}@${x.time}`).join('>')}`;
+            if (seenTripSig.has(sig)) continue;
+            seenTripSig.add(sig);
+
+            parsedTrips.push({
+                no: spojNum,
+                headsign: cleanStr(t.trip_headsign) || stopsList[stopsList.length - 1].name,
+                firstTime: stopsList[0].time || '99:99',
+                stops: stopsList
+            });
+        }
+        sStmt.free();
+        if (parsedTrips.length === 0) return null;
+
+        // Seřadit podle čísla spoje (pokud je v GTFS), případně podle času prvního odjezdu
+        parsedTrips.sort((a, b) => {
+            if (a.no > 0 && b.no > 0 && a.no !== b.no) return a.no - b.no;
+            return (a.firstTime || '').localeCompare(b.firstTime || '');
+        });
+
+        // Pokud spoje nemají spoj_cislo, očíslujeme 1..N; jinak zajistíme unikátní čísla
+        const usedNos = new Set();
+        let autoNo = 1;
+        parsedTrips.forEach(tr => {
+            let n = tr.no;
+            if (!n || n <= 0 || usedNos.has(n)) {
+                while (usedNos.has(autoNo)) autoNo++;
+                n = autoNo;
+            }
+            usedNos.add(n);
+            tr.no = n;
+        });
+
+        // Vybudovat deduplikovaný seznam zastávek napříč všemi větvemi (začíná nejdelším spojem)
+        const stopByName = new Map();
+        const canonicalStops = [];
+        const byLenDesc = parsedTrips.slice().sort((a, b) => b.stops.length - a.stops.length);
+        for (const tr of byLenDesc) {
+            for (const st of tr.stops) {
+                const k = st.name.toLowerCase();
+                if (!stopByName.has(k)) {
+                    const obj = {
+                        id: `gs_${canonicalStops.length + 1}`,
+                        n: st.name,
+                        orig: st.name,
+                        z: st.zone || '1',
+                        zOrig: st.zone || '1',
+                        req: Boolean(st.req),
+                        reqOrig: Boolean(st.req)
+                    };
+                    stopByName.set(k, obj);
+                    canonicalStops.push(obj);
+                } else {
+                    const ex = stopByName.get(k);
+                    if (st.req && !ex.req) ex.req = true;
+                }
+            }
+        }
+
+        const editorTrips = parsedTrips.map((tr, tIdx) => ({
+            id: `gt_${tIdx + 1}_${tr.no}`,
+            no: tr.no,
+            headsign: tr.headsign,
+            items: tr.stops.map((st, sIdx) => ({
+                id: `gi_${tIdx + 1}_${sIdx + 1}`,
+                s: stopByName.get(st.name.toLowerCase()).id,
+                time: st.time || ''
+            }))
+        }));
+
+        const mainTrip = byLenDesc[0];
+        return {
+            stops: canonicalStops,
+            trips: editorTrips,
+            from: mainTrip.stops[0].name,
+            to: mainTrip.stops[mainTrip.stops.length - 1].name
+        };
+    } catch (e) {
+        console.error('[gtfs-editor-load-route]', e);
+        return null;
     }
 });
 

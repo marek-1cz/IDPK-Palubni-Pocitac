@@ -3258,6 +3258,26 @@ function syncRouteFileToLinky(line) {
         txt += `Zastávky:\n`;
 
         const stops = Array.isArray(line.stops) ? line.stops : [];
+        const stopById = new Map();
+        const firstTimeByStopKey = new Map();
+        const trips = Array.isArray(line.trips) ? line.trips : [];
+        stops.forEach((s, idx) => {
+            if (!s) return;
+            const sId = s.id != null ? String(s.id) : String(idx);
+            const sName = (s.n || s.name || '').trim();
+            stopById.set(sId, sName);
+        });
+        if (trips.length > 0) {
+            for (const t of trips) {
+                for (const item of (t.items || [])) {
+                    const sName = stopById.get(String(item.s)) || String(item.s || '').trim();
+                    if (sName && item.time && !firstTimeByStopKey.has(sName)) {
+                        firstTimeByStopKey.set(sName, String(item.time).trim());
+                    }
+                }
+            }
+        }
+
         for (const s of stops) {
             const stopName = (s.n || s.name || '').trim();
             if (!stopName) continue;
@@ -3270,8 +3290,27 @@ function syncRouteFileToLinky(line) {
                 audioFile = s.audio;
             }
             const zone = s.z || s.zone || '1';
+            const timeStr = firstTimeByStopKey.get(stopName) || '';
             const reqFlag = s.req ? ' Další znaky: ZZ' : '';
-            txt += `${stopName} = ${audioFile || stopName} | Display: ${stopName} | Tarifní zona: ${zone} | Čas: |${reqFlag}\n`;
+            txt += `${stopName} = ${audioFile || stopName} | Display: ${stopName} | Tarifní zona: ${zone} | Čas: ${timeStr} |${reqFlag}\n`;
+        }
+
+        if (trips.length > 0) {
+            txt += `Spoje:\n`;
+            trips.forEach((t, tIdx) => {
+                const items = Array.isArray(t.items) ? t.items : [];
+                if (items.length < 2) return;
+                const no = parseInt(t.no, 10) || (tIdx + 1);
+                const resolvedItems = items.map(it => {
+                    const sName = stopById.get(String(it.s)) || String(it.s || '').trim();
+                    const tm = String(it.time || '').trim();
+                    return sName ? (tm ? `${sName}@${tm}` : sName) : '';
+                }).filter(Boolean);
+                if (resolvedItems.length >= 2) {
+                    const destName = resolvedItems[resolvedItems.length - 1].split('@')[0];
+                    txt += `${no} | ${destName} | ${resolvedItems.join('; ')}\n`;
+                }
+            });
         }
 
         fs.writeFileSync(filePath, txt, 'utf-8');
@@ -3771,6 +3810,12 @@ async function loadCommunityEditorLines(preloadedLocalLines) {
                     pkgUrl = `${API_BASE}${pkgUrl}`;
                 }
 
+                let trips = [];
+                try {
+                    const rawT = typeof r.trips_json === 'string' ? JSON.parse(r.trips_json) : (r.trips || []);
+                    if (Array.isArray(rawT)) trips = rawT;
+                } catch (_) { }
+
                 commLines.push({
                     id: String(r.id),
                     num: String(r.route_number),
@@ -3791,7 +3836,8 @@ async function loadCommunityEditorLines(preloadedLocalLines) {
                     downloads_enabled: (r.downloads_enabled === 0 || r.downloads_enabled === false) ? 0 : 1,
                     state: state,
                     packageUrl: pkgUrl,
-                    stops: stops
+                    stops: stops,
+                    trips: trips
                 });
             }
             return commLines;
@@ -3956,6 +4002,16 @@ async function initLCBridgeData() {
                 return [];
             }
         });
+        if (window.LC.setGtfsLoadRoute) {
+            window.LC.setGtfsLoadRoute(async (payload) => {
+                try {
+                    return await ipcRenderer.invoke('gtfs-editor-load-route', payload);
+                } catch (e) {
+                    console.error('Chyba při načítání větví a časů z GTFS:', e);
+                    return null;
+                }
+            });
+        }
 
         // Automatické párování zvuků zastávek z existujících linek
         const matchFn = async (stops) => {
@@ -4724,6 +4780,7 @@ document.addEventListener('lc:line-publish', async (e) => {
         formData.append('author_id', cfg.discord_id || currentHWID);
         formData.append('author_name', cfg.discord_nick || 'Hráč');
         formData.append('stops_json', JSON.stringify(line.stops || []));
+        formData.append('trips_json', JSON.stringify(line.trips || []));
 
         // Zvukové soubory z userdata/sounds
         const soundsDir = path.join(centralUserDataPath, 'sounds');
@@ -5114,6 +5171,7 @@ document.addEventListener('lc:community-download', async (e) => {
         tags: Array.isArray(commItem.tags) ? [...commItem.tags] : [],
         status: 'published',
         stops: commItem.stops || [],
+        trips: Array.isArray(commItem.trips) ? commItem.trips : [],
         general_sounds: commItem.general_sounds || {}
     };
     if (!lineData.tags.includes('Komunita')) lineData.tags.unshift('Komunita');
