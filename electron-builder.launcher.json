@@ -2,7 +2,7 @@
   "appId": "com.marek.idpklauncher",
   "productName": "IDPK Launcher",
   "extraMetadata": {
-    "version": "1.0.12"
+    "version": "1.0.13"
   },
   "files": [
     "main.js",

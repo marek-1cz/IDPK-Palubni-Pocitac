@@ -38,7 +38,7 @@
     {
       "from": "linky",
       "to": "linky",
-      "filter": ["**/*", "!OLD/**"]
+      "filter": ["**/*", "!OLD/**", "!*_custom.txt", "!comm_*.txt", "!user_*.txt"]
     }
   ],
   "win": {

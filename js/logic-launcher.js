@@ -4907,7 +4907,7 @@ document.addEventListener('lc:line-publish', async (e) => {
         const res = await authFetch(`${API_BASE}/api/community-routes/submit`, {
             method: 'POST',
             body: formData
-        }, 20000);
+        }, 90000);
         const respData = await res.json().catch(() => ({}));
         if (res.status === 401) {
             if (window.LC) window.LC.toast('err', 'Ověření relace selhalo', 'Automatické obnovení relace se nezdařilo. Zkuste se prosím odhlásit a přihlásit znovu.');
