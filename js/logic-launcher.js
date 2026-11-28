@@ -3569,8 +3569,63 @@ async function syncLocalLinesWithDatabase(lines) {
             const activeServerRoutes = serverRoutes.filter(r => r.is_deleted_by_author !== 1 && r.status !== 'deleted_by_user');
 
             // 1. Aktualizace existujících lokálních linek (nejdříve přesná shoda commId)
+            const soundsDirUpdate = path.join(centralUserDataPath, 'sounds');
+            const parseServerTrips = (row) => {
+                try {
+                    const tRaw = typeof row.trips_json === 'string' ? JSON.parse(row.trips_json) : (row.trips || []);
+                    return Array.isArray(tRaw) ? tRaw : [];
+                } catch (_) { return []; }
+            };
+            const normalizeServerStops = (row, existingStops = []) => {
+                try {
+                    let sRaw = typeof row.stops_json === 'string' ? JSON.parse(row.stops_json) : (row.stops || []);
+                    if (!Array.isArray(sRaw)) return [];
+                    return sRaw.map(st => {
+                        if (!st || typeof st !== 'object') return st;
+                        const sCopy = { ...st };
+                        const sndName = sCopy.audio_file || (sCopy.snd && sCopy.snd.name) || '';
+                        let sndUrl = (sCopy.snd && sCopy.snd.url) || sCopy.audio_url || '';
+                        if (sndName && fs.existsSync(path.join(soundsDirUpdate, path.basename(sndName)))) {
+                            sndUrl = 'file:///' + path.join(soundsDirUpdate, path.basename(sndName)).replace(/\\/g, '/');
+                        } else if (sndUrl && sndUrl.startsWith('/')) {
+                            sndUrl = `${API_BASE}${sndUrl}`;
+                        }
+                        if (sndName && !sCopy.snd) {
+                            sCopy.snd = { name: path.basename(sndName), dur: sCopy.dur || 2.0, url: sndUrl };
+                        } else if (sCopy.snd && sndUrl) {
+                            sCopy.snd = { ...sCopy.snd, url: sndUrl };
+                        } else if (!sCopy.snd && Array.isArray(existingStops)) {
+                            const nmLow = String(sCopy.n || sCopy.name || '').toLowerCase();
+                            const prevS = existingStops.find(es => es && String(es.n || es.name || '').toLowerCase() === nmLow && es.snd);
+                            if (prevS) sCopy.snd = prevS.snd;
+                        }
+                        return sCopy;
+                    });
+                } catch (_) { return []; }
+            };
+
             for (const line of lines) {
-                if (line.source === 'comm' || String(line.id).startsWith('comm_')) continue;
+                if (line.source === 'comm' || String(line.id).startsWith('comm_')) {
+                    if (line.commId) {
+                        const commMatch = serverRoutes.find(r => String(r.id) === String(line.commId));
+                        if (commMatch) {
+                            const srvTrips = parseServerTrips(commMatch);
+                            const localHasTrips = Array.isArray(line.trips) && line.trips.length > 0;
+                            if (srvTrips.length > 0 && !localHasTrips) {
+                                const newStops = normalizeServerStops(commMatch, line.stops);
+                                if (newStops.length > 0) line.stops = newStops;
+                                line.trips = srvTrips;
+                                if (commMatch.route_name) line.name = commMatch.route_name;
+                                try {
+                                    const fp = path.join(customDataPath, `${line.id}.json`);
+                                    fs.writeFileSync(fp, JSON.stringify(line, null, 2), 'utf8');
+                                    syncRouteFileToLinky(line);
+                                } catch (_) { }
+                            }
+                        }
+                    }
+                    continue;
+                }
 
                 let match = null;
                 if (line.commId) {
@@ -3625,11 +3680,21 @@ async function syncLocalLinesWithDatabase(lines) {
                         line.version = match.version;
                         changed = true;
                     }
+                    const srvTrips = parseServerTrips(match);
+                    const localHasTrips = Array.isArray(line.trips) && line.trips.length > 0;
+                    if (srvTrips.length > 0 && !localHasTrips) {
+                        const newStops = normalizeServerStops(match, line.stops);
+                        if (newStops.length > 0) line.stops = newStops;
+                        line.trips = srvTrips;
+                        if (match.route_name) line.name = match.route_name;
+                        changed = true;
+                    }
                     if (changed) {
                         try {
                             const fp = path.join(customDataPath, `${line.id}.json`);
                             if (fs.existsSync(fp)) {
                                 fs.writeFileSync(fp, JSON.stringify(line, null, 2), 'utf8');
+                                syncRouteFileToLinky(line);
                             }
                         } catch (e) { }
                     }
@@ -3694,7 +3759,8 @@ async function syncLocalLinesWithDatabase(lines) {
                         tags: Array.isArray(sr.tags) ? sr.tags : (sr.system_tag ? [sr.system_tag] : ['IDPK']),
                         voice: sr.voice_type || 'synt',
                         packageUrl: sr.audio_package_url || null,
-                        stops: stops
+                        stops: stops,
+                        trips: parseServerTrips(sr)
                     };
 
                     try {

@@ -2340,7 +2340,7 @@ ipcMain.handle('gtfs-get-start-stops', async (event, routeId) => {
     if (jsonId) {
         const data = loadJsonData(jsonId);
         const starts = new Set();
-        data.forEach(t => { if (t.zastavky && t.zastavky.length > 0) starts.add(t.zastavky[0].name); });
+        data.forEach(t => { if (t.zastavky && t.zastavky.length > 0) starts.add(shortenStopName(t.zastavky[0].name)); });
         return Array.from(starts).sort();
     }
 
@@ -2381,9 +2381,14 @@ ipcMain.handle('gtfs-get-destinations-from-start', async (event, { routeId, star
     if (jsonId) {
         const data = loadJsonData(jsonId);
         const dests = new Set();
+        const canonStart = canonicalizeStopName(startStopName);
         data.forEach(t => {
-            if (t.zastavky && t.zastavky.length > 0 && (t.zastavky[0].name === startStopName || shortenStopName(t.zastavky[0].name) === startStopName)) {
-                dests.add(t.smer);
+            if (t.zastavky && t.zastavky.length > 0) {
+                const s0 = t.zastavky[0].name;
+                const matchStart = (s0 === startStopName || shortenStopName(s0) === startStopName || shortenStopName(s0) === shortenStopName(startStopName) || canonicalizeStopName(s0) === canonStart);
+                if (matchStart && t.smer) {
+                    dests.add(shortenStopName(t.smer));
+                }
             }
         });
         return Array.from(dests).sort();
@@ -2457,18 +2462,25 @@ ipcMain.handle('gtfs-get-final-trips', async (event, { routeId, startStopName, h
         const data = loadJsonData(jsonId);
         const results = [];
         const cleanNum = cleanLineDisplay(rawJson ? (rawJson.num || jsonId) : jsonId);
+        const canonStart = canonicalizeStopName(startStopName);
+        const canonHead = canonicalizeStopName(headsign);
         data.forEach(t => {
-            if (t.smer === headsign && t.zastavky && t.zastavky.length > 0 && (t.zastavky[0].name === startStopName || shortenStopName(t.zastavky[0].name) === startStopName)) {
-                const tid = `json:::${jsonId}:::${t.spoj}`;
-                const dispCode = `${cleanNum}/${t.spoj}`;
-                results.push({
-                    tripId: tid,
-                    time: t.odjezd,
-                    formattedName: dispCode,
-                    spojNum: t.spoj,
-                    headsign: t.smer,
-                    tripNumber: dispCode
-                });
+            if (t.zastavky && t.zastavky.length > 0) {
+                const s0 = t.zastavky[0].name;
+                const matchStart = (s0 === startStopName || shortenStopName(s0) === startStopName || shortenStopName(s0) === shortenStopName(startStopName) || canonicalizeStopName(s0) === canonStart);
+                const matchHead = (t.smer === headsign || shortenStopName(t.smer) === headsign || shortenStopName(t.smer) === shortenStopName(headsign) || canonicalizeStopName(t.smer) === canonHead);
+                if (matchStart && matchHead) {
+                    const tid = `json:::${jsonId}:::${t.spoj}`;
+                    const dispCode = `${cleanNum}/${t.spoj}`;
+                    results.push({
+                        tripId: tid,
+                        time: t.odjezd,
+                        formattedName: dispCode,
+                        spojNum: t.spoj,
+                        headsign: shortenStopName(t.smer),
+                        tripNumber: dispCode
+                    });
+                }
             }
         });
         return results.sort((a, b) => a.time.localeCompare(b.time));
