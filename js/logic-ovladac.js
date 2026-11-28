@@ -3432,7 +3432,16 @@ window.finalizeTripSelection = function(tripId, destination, tripNumber) {
         if(l) l.style.display = 'flex'; 
         window.syncDom(); 
         
-        ipcRenderer.invoke('hybrid-get-trip-data', { tripId: tripId, stopMapObj: currentHybridTemplate.stopMap }).then(response => { 
+        ipcRenderer.invoke('hybrid-get-trip-data', { tripId: tripId, stopMapObj: currentHybridTemplate.stopMap, routeId: selectedIdpkRouteId || currentHybridTemplate.routeId, lineNum: currentHybridTemplate.lineNum }).then(async response => { 
+            let resolvedCustomSounds = response.customSounds || (currentHybridTemplate && currentHybridTemplate.customSounds) || null;
+            if (!resolvedCustomSounds) {
+                try {
+                    resolvedCustomSounds = await ipcRenderer.invoke('get-route-general-sounds', {
+                        routeId: selectedIdpkRouteId || (currentHybridTemplate && currentHybridTemplate.routeId),
+                        lineNum: (currentHybridTemplate && currentHybridTemplate.lineNum) || inputValues.idpk
+                    });
+                } catch (_) { }
+            }
             isSystemLoading = false; 
             if(l) l.style.display = 'none'; 
             
@@ -3445,10 +3454,11 @@ window.finalizeTripSelection = function(tripId, destination, tripNumber) {
             routeData.isSilentRoute = false;
             window.isSilentDatabaseActive = false;
             routeData.line = currentHybridTemplate.lineNum; 
-            routeData.routeId = selectedIdpkRouteId; 
+            routeData.routeId = selectedIdpkRouteId || (currentHybridTemplate && currentHybridTemplate.routeId); 
             routeData.linkospojCode = tripNumber; 
             routeData.destination = response.destination; 
             routeData.stops = response.stops; 
+            routeData.customSounds = resolvedCustomSounds;
             routeData.realStopIndex = 0; 
             routeData.previewStopIndex = 0; 
             drivePhase = 0; 

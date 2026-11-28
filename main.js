@@ -261,7 +261,8 @@ function getJsonRouteId(shortName, allowNumFallback = true) {
                     if (_JSON_IGNORED_FILES.has(base) || base.startsWith('_')) continue;
                     try {
                         const parsed = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-                        if (parsed && typeof parsed === 'object' && parsed.is_custom && (String(parsed.num) === clean || (numStr && String(parsed.num) === numStr))) {
+                        const isUserOrComm = Boolean(parsed && typeof parsed === 'object' && (parsed.is_custom || parsed.source === 'comm' || parsed.source === 'manual' || parsed.type === 'fiktivni' || base.startsWith('user_') || base.startsWith('comm_')));
+                        if (isUserOrComm && (String(parsed.num) === clean || (numStr && String(parsed.num) === numStr))) {
                             return base;
                         }
                     } catch (_) { }
@@ -1685,6 +1686,23 @@ function lookupCustomGeneralSounds(routeId, lineNum) {
                 } catch (_) { }
             }
         }
+        const scanDirs = [path.join(PATH_USERDATA, 'data'), path.join(PATH_EXE, 'data'), path.join(PATH_DEV, 'data')].filter(Boolean);
+        for (const dir of scanDirs) {
+            if (!fs.existsSync(dir)) continue;
+            try {
+                for (const f of fs.readdirSync(dir)) {
+                    if (!f.endsWith('.json') || _JSON_IGNORED_FILES.has(f.replace('.json', '')) || f.startsWith('_')) continue;
+                    const parsed = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+                    if (parsed && typeof parsed === 'object' && (String(parsed.gtfs_route_id || '') === c || String(parsed.license || '') === c || String(parsed.num || '') === c)) {
+                        const gsMatch = extractGeneralSoundsFromJson(parsed);
+                        if (gsMatch) {
+                            registerCustomGeneralSounds(gsMatch, ...cands, f.replace('.json', ''));
+                            return gsMatch;
+                        }
+                    }
+                }
+            } catch (_) { }
+        }
     }
     return null;
 }
@@ -2220,7 +2238,7 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
     } catch (e) { return { error: "Chyba: " + e.message }; }
 });
 
-ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj }) => {
+ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj, routeId, lineNum } = {}) => {
     try {
         if (tripId && tripId.startsWith('custom:::')) {
             const parts = tripId.split(':::');
@@ -2240,7 +2258,7 @@ ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj }) => 
                             type: st.type || "n"
                         };
                     });
-                    return { stops: finalStops, destination: formatStopForDisplay(trip.dest) };
+                    return { stops: finalStops, destination: formatStopForDisplay(trip.dest), customSounds: lookupCustomGeneralSounds(customRouteKey, cRoute.lineNum) };
                 }
             }
         }
@@ -2265,7 +2283,7 @@ ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj }) => 
             finalZone = cleanZones(finalZone);
             finalStops.push({ audio: finalAudio, name: finalName, zone: finalZone, time: finalTime, type: finalType });
         }
-        return { stops: finalStops, destination: await getHeadsign(tripId) };
+        return { stops: finalStops, destination: await getHeadsign(tripId), customSounds: (routeId || lineNum) ? lookupCustomGeneralSounds(routeId, lineNum) : null };
     } catch (e) { return { error: e.message }; }
 });
 
