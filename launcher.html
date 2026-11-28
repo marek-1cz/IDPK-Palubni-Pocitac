@@ -3998,8 +3998,26 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     renderMine(l.id);
 
     l.status = 'pending';
-    S.queue = S.queue.filter((q) => String(q.id) !== String(l.id));
-    S.queue.push({ id: l.id, num: l.num, name: l.name, author: $('hwid-display').textContent, type: l.type, voice: isNoSound80 ? 'none' : l.voice, tags: l.tags.slice(), desc: l.desc, scope: l.scope, stops: (l.stops || []).map((s) => ({ n: (s && s.n) || '', snd: (s && s.snd) || null })) });
+    const pendingEntry = {
+      id: l.commId || l.id,
+      num: l.num,
+      name: l.name,
+      author: $('hwid-display').textContent,
+      type: l.type,
+      voice: isNoSound80 ? 'none' : l.voice,
+      tags: l.tags.slice(),
+      desc: l.desc,
+      scope: l.scope,
+      status: 'pending',
+      status_bucket: 'pending',
+      version: l.version || 'V1',
+      stops: (l.stops || []).map((s) => ({ n: (s && s.n) || '', snd: (s && s.snd) || null }))
+    };
+    S.queue = S.queue.filter((q) => String(q.id) !== String(l.id) && String(q.id) !== String(pendingEntry.id));
+    S.queue.unshift(pendingEntry);
+    if (!Array.isArray(S.adminRoutes)) S.adminRoutes = [];
+    S.adminRoutes = S.adminRoutes.filter((q) => String(q.id) !== String(l.id) && String(q.id) !== String(pendingEntry.id));
+    S.adminRoutes.unshift(pendingEntry);
     syncAdminTab(S.role);
     renderMine(l.id);
     renderAdmin();
@@ -4217,8 +4235,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     const l = S.lines.find((x) => String(x.id) === String(id));
     if (l) { l.status = ok ? 'published' : 'rejected'; if (!ok) l.reject = o.msg || 'Linka byla zamítnuta bez dalšího vysvětlení.'; }
     const qLastStop = (q.stops && q.stops.length) ? (q.stops[q.stops.length - 1].n || '') : '';
-    if (ok && (!o || o.version_mode !== 'replace_existing')) S.comm.unshift({ id: 'c' + Date.now(), num: q.num, dest: qLastStop, author: q.author, dl: 0, size: Math.max(8, (q.stops ? q.stops.length : 1) * 5) + ' kB', type: q.type, voice: q.voice, scope: q.scope, version: q.version || 'V1', tags: (q.tags || []).slice(), isNew: true, state: l ? 'installed' : 'idle' });
-    emit('line-decision', { id, ok, discord: !!o.disc, message: o.msg, version_mode: (o && o.version_mode) || 'new_version', target_version: (o && o.target_version) || '' });
+    if ((CONFIG.DEMO || asUser) && ok && (!o || o.version_mode !== 'replace_existing')) S.comm.unshift({ id: 'c' + Date.now(), num: q.num, dest: qLastStop, author: q.author, dl: 0, size: Math.max(8, (q.stops ? q.stops.length : 1) * 5) + ' kB', type: q.type, voice: q.voice, scope: q.scope, version: q.version || 'V1', tags: (q.tags || []).slice(), isNew: true, state: l ? 'installed' : 'idle' });
+    emit('line-decision', { id, num: q.num, ok, discord: !!o.disc, message: o.msg, version_mode: (o && o.version_mode) || 'new_version', target_version: (o && o.target_version) || '' });
     if (asUser) toast(ok ? 'ok' : 'err', 'Linka ' + q.num + (ok ? ' byla schválena' : ' byla zamítnuta'), (ok ? 'Je v Komunitních linkách. ' : 'Důvod uvidíte u linky. ') + 'Oznámení: ' + S.notifyVia + '.', 6500);
     else toast(ok ? 'ok' : 'info', 'Linka ' + q.num + (ok ? ' schválena' : ' zamítnuta'), (ok && o.disc ? 'Oznámení odesláno na Discord. ' : '') + 'Uživatel dostane ' + (o.msg ? 'zprávu přes ' : 'oznámení přes ') + S.notifyVia + '.', 6000);
     renderMine(id); renderComm(); renderAdmin(); syncAdminTab(S.role);

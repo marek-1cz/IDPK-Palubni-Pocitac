@@ -499,7 +499,7 @@ async function safeFetch(url, options = {}, timeoutMs = 6000) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const res = await fetch(url, { ...options, signal: controller.signal });
+        const res = await fetch(url, { cache: 'no-store', ...options, signal: controller.signal });
         clearTimeout(timeoutId);
         return res;
     } catch (err) {
@@ -3760,7 +3760,8 @@ async function syncLocalLinesWithDatabase(lines) {
                         voice: sr.voice_type || 'synt',
                         packageUrl: sr.audio_package_url || null,
                         stops: stops,
-                        trips: parseServerTrips(sr)
+                        trips: parseServerTrips(sr),
+                        general_sounds: sr.general_sounds || {}
                     };
 
                     try {
@@ -3787,7 +3788,7 @@ async function syncLocalLinesWithDatabase(lines) {
 
 async function loadCommunityEditorLines(preloadedLocalLines) {
     try {
-        const res = await safeFetch(`${API_BASE}/api/community-routes`, {}, 4000);
+        const res = await safeFetch(`${API_BASE}/api/community-routes?_ts=${Date.now()}`, {}, 6000);
         if (res.ok) {
             const data = await res.json();
             const list = data.routes || [];
@@ -3882,6 +3883,22 @@ async function loadCommunityEditorLines(preloadedLocalLines) {
                     if (Array.isArray(rawT)) trips = rawT;
                 } catch (_) { }
 
+                let genSounds = {};
+                try {
+                    const rawGs = r.general_sounds || (typeof r.general_sounds_json === 'string' ? JSON.parse(r.general_sounds_json) : r.general_sounds_json) || {};
+                    if (rawGs && typeof rawGs === 'object') {
+                        for (const gk of ['next', 'req', 'terminus']) {
+                            if (rawGs[gk] && rawGs[gk].snd && typeof rawGs[gk].snd === 'object') {
+                                const gsSnd = { ...rawGs[gk].snd };
+                                if (gsSnd.url && String(gsSnd.url).startsWith('/')) {
+                                    gsSnd.url = `${API_BASE}${gsSnd.url}`;
+                                }
+                                genSounds[gk] = { ...rawGs[gk], snd: gsSnd };
+                            }
+                        }
+                    }
+                } catch (_) { }
+
                 commLines.push({
                     id: String(r.id),
                     num: String(r.route_number),
@@ -3903,7 +3920,8 @@ async function loadCommunityEditorLines(preloadedLocalLines) {
                     state: state,
                     packageUrl: pkgUrl,
                     stops: stops,
-                    trips: trips
+                    trips: trips,
+                    general_sounds: genSounds
                 });
             }
             return commLines;
@@ -3973,7 +3991,11 @@ function _mapAdminRouteRow(q) {
 async function loadPendingAdminQueue() {
     if (!['admin', 'sa', 'dev'].includes(mapRoleToLC(currentUserRole))) return [];
     try {
-        const resAll = await authFetch(`${API_BASE}/api/admin/community-routes/all`, {}, 12000);
+        let resAll = await authFetch(`${API_BASE}/api/admin/community-routes/all?_ts=${Date.now()}`, {}, 12000);
+        if (resAll.status === 401 || resAll.status === 403) {
+            await refreshLauncherSessionAndRole(true);
+            resAll = await authFetch(`${API_BASE}/api/admin/community-routes/all?_ts=${Date.now()}`, {}, 12000);
+        }
         if (resAll.ok) {
             const dataAll = await resAll.json();
             if (dataAll && Array.isArray(dataAll.routes)) {
@@ -3982,8 +4004,8 @@ async function loadPendingAdminQueue() {
         }
         // Fallback při výpadku admin endpointu: sloučit čekající + veřejně zveřejněné
         const [resPend, resPub] = await Promise.all([
-            authFetch(`${API_BASE}/api/community-routes/pending`, {}, 6000).catch(() => null),
-            safeFetch(`${API_BASE}/api/community-routes`, {}, 6000).catch(() => null)
+            authFetch(`${API_BASE}/api/community-routes/pending?_ts=${Date.now()}`, {}, 6000).catch(() => null),
+            safeFetch(`${API_BASE}/api/community-routes?_ts=${Date.now()}`, {}, 6000).catch(() => null)
         ]);
         const merged = [];
         const seen = new Set();
@@ -4847,19 +4869,40 @@ document.addEventListener('lc:line-publish', async (e) => {
         formData.append('author_name', cfg.discord_nick || 'Hráč');
         formData.append('stops_json', JSON.stringify(line.stops || []));
         formData.append('trips_json', JSON.stringify(line.trips || []));
+        formData.append('general_sounds_json', JSON.stringify(line.general_sounds || {}));
 
         // Zvukové soubory z userdata/sounds
         const soundsDir = path.join(centralUserDataPath, 'sounds');
+        const findLocalSoundFile = (fileName) => {
+            if (!fileName) return null;
+            const base = path.basename(String(fileName).trim());
+            const candidates = [
+                path.join(soundsDir, base),
+                path.join(centralUserDataPath, 'zvuky', 'zastavky', base),
+                path.join(centralUserDataPath, 'zvuky', 'hlaseni', base),
+                path.join(centralUserDataPath, 'zvuky', base)
+            ];
+            return candidates.find(p => fs.existsSync(p)) || null;
+        };
         (line.stops || []).forEach((st, idx) => {
             if (st.snd && st.snd.name) {
-                const sPath = path.join(soundsDir, st.snd.name);
-                if (fs.existsSync(sPath)) {
+                const sPath = findLocalSoundFile(st.snd.name);
+                if (sPath) {
                     const buf = fs.readFileSync(sPath);
                     const blob = new Blob([buf]);
-                    formData.append(`audio_${idx}`, blob, st.snd.name);
+                    formData.append(`audio_${idx}`, blob, path.basename(sPath));
                 }
             }
         });
+        const genSnd = line.general_sounds || {};
+        for (const gk of ['next', 'req', 'terminus']) {
+            const gName = genSnd[gk] && genSnd[gk].snd && genSnd[gk].snd.name;
+            const gPath = findLocalSoundFile(gName);
+            if (gPath) {
+                const buf = fs.readFileSync(gPath);
+                formData.append(`gen_audio_${gk}`, new Blob([buf]), path.basename(gPath));
+            }
+        }
 
         const res = await authFetch(`${API_BASE}/api/community-routes/submit`, {
             method: 'POST',
@@ -4873,14 +4916,27 @@ document.addEventListener('lc:line-publish', async (e) => {
         if (respData.success) {
             line.status = 'pending';
             line.tags = finalTags;
+            if (respData.route_id) line.commId = String(respData.route_id);
             const customDataPath = path.join(centralUserDataPath, 'data');
             fs.writeFileSync(path.join(customDataPath, `${line.id}.json`), JSON.stringify(line, null, 2), 'utf8');
             if (window.LC) {
+                if (respData.route_id && window.LC.S) {
+                    const updateId = (arr) => {
+                        if (!Array.isArray(arr)) return;
+                        const hit = arr.find(x => String(x.id) === String(line.id));
+                        if (hit) hit.id = String(respData.route_id);
+                    };
+                    updateId(window.LC.S.adminRoutes);
+                    updateId(window.LC.S.queue);
+                    if (window.LC.renderAdmin) window.LC.renderAdmin();
+                }
                 window.LC.renderMine(line.id);
                 window.LC.toast('ok', 'Linka odeslána ke schválení', 'Linka byla odeslána správcům ke kontrole. Po schválení v dashboardu nebo launcheru se objeví v komunitních linkách.');
                 loadPendingAdminQueue().then(queue => {
-                    if (window.LC.setAdminRoutes) window.LC.setAdminRoutes(queue);
-                    else if (window.LC.setQueue) window.LC.setQueue(queue);
+                    if (Array.isArray(queue) && queue.length > 0) {
+                        if (window.LC.setAdminRoutes) window.LC.setAdminRoutes(queue);
+                        else if (window.LC.setQueue) window.LC.setQueue(queue);
+                    }
                 });
             }
         } else {
@@ -5198,6 +5254,33 @@ document.addEventListener('lc:community-download', async (e) => {
             }
             return st;
         });
+    }
+
+    if (commItem.general_sounds && typeof commItem.general_sounds === 'object') {
+        const gsClean = {};
+        for (const gk of ['next', 'req', 'terminus']) {
+            const entry = commItem.general_sounds[gk];
+            if (entry && entry.snd && (entry.snd.name || entry.snd.file)) {
+                const origName = path.basename(String(entry.snd.name || entry.snd.file));
+                const extractedName = path.basename(String(entry.snd.file || origName));
+                const pOrig = path.join(soundsDirNorm, origName);
+                const pExtr = path.join(soundsDirNorm, extractedName);
+                if (!fs.existsSync(pOrig) && fs.existsSync(pExtr)) {
+                    try { fs.copyFileSync(pExtr, pOrig); } catch (_) { }
+                }
+                const resolvedLocal = fs.existsSync(pOrig) ? pOrig : (fs.existsSync(pExtr) ? pExtr : '');
+                const finalName = fs.existsSync(pOrig) ? origName : extractedName;
+                gsClean[gk] = {
+                    ...entry,
+                    snd: {
+                        name: finalName,
+                        dur: entry.snd.dur || 2.0,
+                        url: resolvedLocal ? ('file:///' + resolvedLocal.replace(/\\/g, '/')) : (entry.snd.url || '')
+                    }
+                };
+            }
+        }
+        commItem.general_sounds = gsClean;
     }
 
     // Uložit linku do dat

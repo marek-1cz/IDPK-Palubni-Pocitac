@@ -123,6 +123,7 @@ const PATH_DEV = __dirname;
 const PATH_USERDATA = path.join(process.env.APPDATA || os.homedir(), 'idpk-palubni-pocitac', 'userdata');
 const CUSTOM_ROUTES_CACHE = new Map();
 const _RESOLVED_GTFS_JSON_CACHE = new Map();
+const _CUSTOM_GENERAL_SOUNDS_BY_ROUTE = new Map();
 try {
     const fsRef = require('fs');
     const customDataPath = path.join(PATH_USERDATA, 'data');
@@ -321,10 +322,12 @@ ipcMain.handle('purge-custom-route-cache', async (event, { lineNum, id } = {}) =
         if (!lineNum && !id) {
             CUSTOM_ROUTES_CACHE.clear();
             _RESOLVED_GTFS_JSON_CACHE.clear();
+            _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.clear();
         } else {
             if (id) {
                 CUSTOM_ROUTES_CACHE.delete(String(id));
                 _RESOLVED_GTFS_JSON_CACHE.delete(String(id));
+                _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.delete(String(id));
             }
             if (lineNum) {
                 const cleanStr = String(lineNum).trim();
@@ -336,6 +339,11 @@ ipcMain.handle('purge-custom-route-cache', async (event, { lineNum, id } = {}) =
                 for (const k of _RESOLVED_GTFS_JSON_CACHE.keys()) {
                     if (String(k).includes(cleanStr)) {
                         _RESOLVED_GTFS_JSON_CACHE.delete(k);
+                    }
+                }
+                for (const k of _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.keys()) {
+                    if (String(k) === cleanStr || String(k).includes(cleanStr)) {
+                        _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.delete(k);
                     }
                 }
             }
@@ -1597,6 +1605,90 @@ function loadJsonData(jsonId) {
     return [];
 }
 
+function extractGeneralSoundsFromJson(rawJson) {
+    if (!rawJson || typeof rawJson !== 'object') return null;
+    const obj = Array.isArray(rawJson) ? rawJson[0] : rawJson;
+    if (!obj || typeof obj !== 'object') return null;
+    const gs = (obj.general_sounds && typeof obj.general_sounds === 'object') ? obj.general_sounds : {};
+    const pick = (gKey, legacyKey) => {
+        const entry = gs[gKey];
+        const raw = (entry && entry.snd && (entry.snd.name || entry.snd.file))
+            || (obj[legacyKey] && (obj[legacyKey].name || obj[legacyKey].file))
+            || '';
+        return raw ? path.basename(String(raw).trim()) : '';
+    };
+    const next = pick('next', 'ann_next');
+    const req = pick('req', 'ann_req');
+    const terminus = pick('terminus', 'ann_term');
+    return (next || req || terminus) ? { next, req, terminus } : null;
+}
+
+function parseGeneralSoundsFromTextLines(lines) {
+    if (!Array.isArray(lines)) return null;
+    const out = { next: '', req: '', terminus: '' };
+    for (const rawLine of lines) {
+        const line = String(rawLine || '').trim();
+        if (line.startsWith('Zvuk_Pristi_Zastavka:')) {
+            out.next = path.basename(line.replace('Zvuk_Pristi_Zastavka:', '').replace(/"/g, '').trim());
+        } else if (line.startsWith('Zvuk_Zastavka_Na_Znameni:')) {
+            out.req = path.basename(line.replace('Zvuk_Zastavka_Na_Znameni:', '').replace(/"/g, '').trim());
+        } else if (line.startsWith('Zvuk_Konecna_Zastavka:')) {
+            out.terminus = path.basename(line.replace('Zvuk_Konecna_Zastavka:', '').replace(/"/g, '').trim());
+        }
+    }
+    return (out.next || out.req || out.terminus) ? out : null;
+}
+
+function mergeCustomGeneralSounds(baseGs, overrideGs) {
+    const next = (overrideGs && overrideGs.next) || (baseGs && baseGs.next) || '';
+    const req = (overrideGs && overrideGs.req) || (baseGs && baseGs.req) || '';
+    const terminus = (overrideGs && overrideGs.terminus) || (baseGs && baseGs.terminus) || '';
+    return (next || req || terminus) ? { next, req, terminus } : null;
+}
+
+function registerCustomGeneralSounds(customSounds, ...keys) {
+    if (!customSounds) return;
+    for (const k of keys) {
+        if (k !== undefined && k !== null && String(k).trim()) {
+            _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.set(String(k).trim(), customSounds);
+        }
+    }
+}
+
+function lookupCustomGeneralSounds(routeId, lineNum) {
+    const cands = [routeId, lineNum, cleanLineDisplay(lineNum || '')].map(k => String(k || '').trim()).filter(Boolean);
+    for (const c of cands) {
+        if (_CUSTOM_GENERAL_SOUNDS_BY_ROUTE.has(c)) {
+            return _CUSTOM_GENERAL_SOUNDS_BY_ROUTE.get(c);
+        }
+    }
+    for (const c of cands) {
+        const jId = getJsonRouteId(c, true);
+        if (jId) {
+            const gs = extractGeneralSoundsFromJson(loadRawJsonRoute(jId));
+            if (gs) {
+                registerCustomGeneralSounds(gs, ...cands, jId);
+                return gs;
+            }
+        }
+        const safeNum = cleanLineDisplay(c).replace(/[^a-zA-Z0-9_-]/g, '_');
+        for (const txtName of [`${c}.txt`, `${safeNum}_custom.txt`]) {
+            const tp = getUniversalPath('linky', txtName);
+            if (tp && fs.existsSync(tp)) {
+                try {
+                    const txtLines = fs.readFileSync(tp, 'utf8').split(/\r?\n/);
+                    const gsTxt = parseGeneralSoundsFromTextLines(txtLines);
+                    if (gsTxt) {
+                        registerCustomGeneralSounds(gsTxt, ...cands);
+                        return gsTxt;
+                    }
+                } catch (_) { }
+            }
+        }
+    }
+    return null;
+}
+
 function loadRawJsonRoute(jsonId) {
     try {
         let p = getUniversalPath('data', `${jsonId}.json`);
@@ -1836,6 +1928,7 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
     try {
         const lines = fileContent.split('\n').map(l => l.trim()).filter(l => l.length > 0);
         let targetLinkospoj = ""; let textFileStops = []; let textFileTrips = []; let section = '';
+        const textGeneralSounds = parseGeneralSoundsFromTextLines(lines);
         for (let line of lines) {
             if (line.toUpperCase().includes('GTFS-DATA')) continue;
             if (line.startsWith('Linkospoj:') || line.startsWith('Linka:')) { targetLinkospoj = line.replace('Linkospoj:', '').replace('Linka:', '').replace(/"/g, '').trim(); }
@@ -1873,9 +1966,11 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
         let jsonId = jsonMatchId || getJsonRouteId(linkaNum) || getJsonRouteId(exactRouteId);
         let routeId = null;
         let routeName = "";
+        let jsonGeneralSounds = null;
 
         if (jsonId) {
             const rawJson = typeof loadRawJsonRoute === 'function' ? loadRawJsonRoute(jsonId) : null;
+            jsonGeneralSounds = extractGeneralSoundsFromJson(rawJson);
             if (rawJson && rawJson.name) routeName = rawJson.name;
             const hasExplicitTrips = Boolean(rawJson && Array.isArray(rawJson.trips) && rawJson.trips.length > 0);
             const isPureCustom = Boolean(rawJson && (rawJson.is_custom || rawJson.source === 'manual' || rawJson.source === 'comm' || rawJson.type === 'fiktivni' || rawJson.source === 'doc' || hasExplicitTrips));
@@ -2071,15 +2166,24 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         });
                     }
 
+                    if (!jsonGeneralSounds && linkaNum) {
+                        const fallbackJId = getJsonRouteId(linkaNum, true);
+                        if (fallbackJId) jsonGeneralSounds = extractGeneralSoundsFromJson(loadRawJsonRoute(fallbackJId));
+                    }
+                    const resolvedCustomSounds = mergeCustomGeneralSounds(jsonGeneralSounds, textGeneralSounds);
+                    registerCustomGeneralSounds(resolvedCustomSounds, customRouteKey, routeId, jsonId, exactRouteId, linkaNum, cleanNum, rawRoutePart);
+
                     if (spojNum) {
                         const sNumInt = parseInt(spojNum, 10) || 1;
                         const matchTrip = trips.find(t => t.spojNum === sNumInt) || trips[0];
                         return {
                             success: true,
                             line: cleanNum,
+                            routeId: customRouteKey,
                             linkospoj: targetLinkospoj,
                             destination: matchTrip.dest,
-                            stops: matchTrip.stops
+                            stops: matchTrip.stops,
+                            customSounds: resolvedCustomSounds
                         };
                     }
 
@@ -2088,14 +2192,22 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         lineNum: cleanNum,
                         routeId: customRouteKey,
                         routeName: routeName,
-                        stopMap: parseTextFileStopsToMap(textFileStops)
+                        stopMap: parseTextFileStopsToMap(textFileStops),
+                        customSounds: resolvedCustomSounds
                     };
                 }
                 return { error: `Linka ${exactRouteId} nenalezena v GTFS` };
             }
         }
 
-        if (!spojNum) return { isTemplate: true, lineNum: cleanLineDisplay(linkaNum), routeId: routeId, routeName: routeName, stopMap: parseTextFileStopsToMap(textFileStops) };
+        if (!jsonGeneralSounds && linkaNum) {
+            const fallbackJId = getJsonRouteId(linkaNum, true);
+            if (fallbackJId) jsonGeneralSounds = extractGeneralSoundsFromJson(loadRawJsonRoute(fallbackJId));
+        }
+        const resolvedCustomSounds = mergeCustomGeneralSounds(jsonGeneralSounds, textGeneralSounds);
+        registerCustomGeneralSounds(resolvedCustomSounds, routeId, jsonId, exactRouteId, linkaNum, cleanLineDisplay(linkaNum), rawRoutePart);
+
+        if (!spojNum) return { isTemplate: true, lineNum: cleanLineDisplay(linkaNum), routeId: routeId, routeName: routeName, stopMap: parseTextFileStopsToMap(textFileStops), customSounds: resolvedCustomSounds };
 
         let tripId = await findTripId(routeId, spojNum);
         if (!tripId) return { error: `Spoj ${spojNum} nenalezen` };
@@ -2104,7 +2216,7 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
         if (gtfsStops.length === 0) return { error: `Spoj ${spojNum} nemá data.` };
 
         let finalStops = mergeStops(gtfsStops, textFileStops);
-        return { success: true, line: linkaNum, linkospoj: targetLinkospoj, destination: await getHeadsign(tripId), stops: finalStops };
+        return { success: true, line: linkaNum, routeId: routeId, linkospoj: targetLinkospoj, destination: await getHeadsign(tripId), stops: finalStops, customSounds: resolvedCustomSounds };
     } catch (e) { return { error: "Chyba: " + e.message }; }
 });
 
@@ -2940,6 +3052,10 @@ ipcMain.handle('gtfs-get-stops', async (event, payload) => {
         isSilent = Boolean(payload.isSilent);
     }
     return getGtfsStopsForTrip(tripId, isSilent);
+});
+
+ipcMain.handle('get-route-general-sounds', async (event, { routeId, lineNum } = {}) => {
+    return lookupCustomGeneralSounds(routeId, lineNum);
 });
 
 app.whenReady().then(() => {

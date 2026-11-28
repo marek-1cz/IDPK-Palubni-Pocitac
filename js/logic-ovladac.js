@@ -2471,7 +2471,8 @@ window.autoStartRandomTrip = async function() {
                         routeId: routeData.routeId,
                         linkospojCode: routeData.linkospojCode,
                         destination: routeData.destination,
-                        stops: routeData.stops
+                        stops: routeData.stops,
+                        customSounds: routeData.customSounds || null
                     };
                 } else {
                     throw new Error(response.error);
@@ -2482,7 +2483,8 @@ window.autoStartRandomTrip = async function() {
                     routeId: response.line,
                     linkospojCode: response.linkospoj,
                     destination: response.destination,
-                    stops: response.stops
+                    stops: response.stops,
+                    customSounds: response.customSounds || null
                 };
             } else if (response.isTemplate) {
                 let routeId = response.routeId; 
@@ -2507,7 +2509,8 @@ window.autoStartRandomTrip = async function() {
                         routeId: routeId, 
                         linkospojCode: randomTrip.tripNumber, 
                         destination: tripData.destination, 
-                        stops: tripData.stops 
+                        stops: tripData.stops,
+                        customSounds: currentHybridTemplate.customSounds || null
                     };
                 } else {
                     currentHybridTemplate = null; 
@@ -2517,7 +2520,8 @@ window.autoStartRandomTrip = async function() {
                         routeId: routeData.routeId, 
                         linkospojCode: routeData.linkospojCode, 
                         destination: routeData.destination, 
-                        stops: routeData.stops 
+                        stops: routeData.stops,
+                        customSounds: routeData.customSounds || null
                     };
                 }
             } else {
@@ -2526,7 +2530,8 @@ window.autoStartRandomTrip = async function() {
                     routeId: response.routeId, 
                     linkospojCode: response.linkospoj, 
                     destination: response.destination, 
-                    stops: response.stops 
+                    stops: response.stops,
+                    customSounds: response.customSounds || null
                 };
             }
         } else {
@@ -2537,7 +2542,8 @@ window.autoStartRandomTrip = async function() {
                 routeId: routeData.routeId, 
                 linkospojCode: routeData.linkospojCode, 
                 destination: routeData.destination, 
-                stops: routeData.stops 
+                stops: routeData.stops,
+                customSounds: routeData.customSounds || null
             };
         }
 
@@ -2598,6 +2604,7 @@ window.autoStartRandomTrip = async function() {
         routeData.linkospojCode = responseObj.linkospojCode;
         routeData.destination = responseObj.destination; 
         routeData.stops = responseObj.stops;
+        routeData.customSounds = responseObj.customSounds || routeData.customSounds || null;
         routeData.realStopIndex = 0; 
         routeData.previewStopIndex = 0; 
         drivePhase = 0;
@@ -2700,6 +2707,7 @@ window.submitAction = function() {
                                 routeData.destination = response.destination; 
                                 routeData.stops = response.stops; 
                                 routeData.nextTurnus = response.nextTurnus; 
+                                routeData.customSounds = response.customSounds || null; 
                                 routeData.realStopIndex = 0; 
                                 routeData.previewStopIndex = 0; 
                                 drivePhase = 0; 
@@ -3470,7 +3478,13 @@ window.startIdpkRide = function(tripId, destination, tripNumber) {
     window.syncDom(); 
     
     const isSilentMode = Boolean(window.isSilentDatabaseActive);
-    ipcRenderer.invoke('gtfs-get-stops', { tripId: tripId, isSilent: isSilentMode }).then(stops => { 
+    ipcRenderer.invoke('gtfs-get-stops', { tripId: tripId, isSilent: isSilentMode }).then(async stops => { 
+        let resolvedCustomSounds = (currentHybridTemplate && currentHybridTemplate.customSounds) || null;
+        if (!resolvedCustomSounds) {
+            try {
+                resolvedCustomSounds = await ipcRenderer.invoke('get-route-general-sounds', { routeId: selectedIdpkRouteId, lineNum: inputValues.idpk });
+            } catch (_) { }
+        }
         isSystemLoading = false; 
         if(l) l.style.display = 'none'; 
         
@@ -3483,10 +3497,12 @@ window.startIdpkRide = function(tripId, destination, tripNumber) {
             return; 
         } 
         
-        const hasAudio = stops.some(s => (s.audio && String(s.audio).trim().length > 4) || (s.snd && s.snd.name));
+        const hasGeneralAudio = Boolean(resolvedCustomSounds && (resolvedCustomSounds.next || resolvedCustomSounds.req || resolvedCustomSounds.terminus));
+        const hasAudio = stops.some(s => (s.audio && String(s.audio).trim().length > 4) || (s.snd && s.snd.name)) || hasGeneralAudio;
         const isSilent = isSilentMode || stops.isSilentRoute || (!hasAudio && isSilentMode);
         routeData.isMuted = isSilent; 
         routeData.isSilentRoute = isSilent;
+        routeData.customSounds = isSilent ? null : resolvedCustomSounds;
         if (isSilent) {
             stops.forEach(s => { 
                 s.audio = ""; 
@@ -3681,11 +3697,12 @@ window.announceStop = function(idx) {
         }
     } 
     
+    const cs = (routeData && routeData.customSounds) || null;
     if (stop.type === 'z') {
-        sequence.push('zvuky/hlaseni/ZZ.wav'); 
+        sequence.push((cs && cs.req) ? cs.req : 'zvuky/hlaseni/ZZ.wav'); 
     }
     if (idx === routeData.stops.length - 1) {
-        sequence.push('zvuky/hlaseni/KZ.wav'); 
+        sequence.push((cs && cs.terminus) ? cs.terminus : 'zvuky/hlaseni/KZ.wav'); 
     }
     window.playAudioSequence(sequence); 
 };
@@ -3697,7 +3714,8 @@ window.announceNextStop = function(idx) {
     
     window.currentAnnouncingStopName = stop.name || "Neznámá zastávka";
 
-    let sequence = ['zvuky/hlaseni/GONG.wav', 'zvuky/hlaseni/PZ.wav']; 
+    const cs = (routeData && routeData.customSounds) || null;
+    let sequence = ['zvuky/hlaseni/GONG.wav', (cs && cs.next) ? cs.next : 'zvuky/hlaseni/PZ.wav']; 
     if (stop.audio && String(stop.audio).trim().length > 0 && String(stop.audio).trim().toLowerCase() !== '.wav') { 
         let audioPath = stop.audio.startsWith('zvuky/') ? stop.audio : `zvuky/zastavky/${stop.audio}`;
         sequence.push(audioPath); 
@@ -3716,7 +3734,7 @@ window.announceNextStop = function(idx) {
         }
     }
     if (stop.type === 'z') {
-        sequence.push('zvuky/hlaseni/ZZ.wav'); 
+        sequence.push((cs && cs.req) ? cs.req : 'zvuky/hlaseni/ZZ.wav'); 
     }
     window.playAudioSequence(sequence); 
 };
@@ -3756,6 +3774,7 @@ window.parseRouteData = function(text) {
     const lines = text.split('\n'); 
     routeData.stops = []; 
     routeData.nextTurnus = null; 
+    routeData.customSounds = { next: '', req: '', terminus: '' };
     let reading = false; 
     
     for(let l of lines) { 
@@ -3767,6 +3786,15 @@ window.parseRouteData = function(text) {
         }
         else if(l.startsWith('Směr:')) {
             routeData.destination = l.replace('Směr:', '').trim(); 
+        }
+        else if(l.startsWith('Zvuk_Pristi_Zastavka:')) {
+            routeData.customSounds.next = l.replace('Zvuk_Pristi_Zastavka:', '').replace(/"/g, '').trim();
+        }
+        else if(l.startsWith('Zvuk_Zastavka_Na_Znameni:')) {
+            routeData.customSounds.req = l.replace('Zvuk_Zastavka_Na_Znameni:', '').replace(/"/g, '').trim();
+        }
+        else if(l.startsWith('Zvuk_Konecna_Zastavka:')) {
+            routeData.customSounds.terminus = l.replace('Zvuk_Konecna_Zastavka:', '').replace(/"/g, '').trim();
         }
         else if(l.startsWith('Následující linkospoj')) { 
             routeData.nextTurnus = l.replace('Následující linkospoj', '').trim().replace(/"/g, ''); 
@@ -4436,10 +4464,12 @@ function resolveAudioFilePath(relPath) {
 
     const candidateFolders = [
         path.join(uData, 'zvuky', 'zastavky'),
+        path.join(uData, 'zvuky', 'hlaseni'),
         path.join(uData, 'zvuky'),
         path.join(uData, 'sounds'),
         uData,
         path.join(uPath, 'zvuky', 'zastavky'),
+        path.join(uPath, 'zvuky', 'hlaseni'),
         path.join(uPath, 'zvuky'),
         path.join(uPath, 'sounds'),
         uPath,
