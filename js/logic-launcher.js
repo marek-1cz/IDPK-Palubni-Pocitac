@@ -3723,8 +3723,18 @@ async function syncLocalLinesWithDatabase(lines) {
             }
 
             // 2. Obnova chybějících autorových linek do Moje linky
+            const ignoredCommPath = path.join(customDataPath, '_local_deleted_comm_ids.json');
+            let ignoredCommSet = new Set();
+            try {
+                if (fs.existsSync(ignoredCommPath)) {
+                    const arr = JSON.parse(fs.readFileSync(ignoredCommPath, 'utf8'));
+                    if (Array.isArray(arr)) arr.forEach(x => x && ignoredCommSet.add(String(x)));
+                }
+            } catch (_) { }
+
             const soundsDirSync = path.join(centralUserDataPath, 'sounds');
             for (const sr of activeServerRoutes) {
+                if (ignoredCommSet.has(String(sr.id))) continue;
                 const sNum = String(sr.route_number).trim();
                 const sVer = String(sr.version || 'V1').toUpperCase();
                 const alreadyLocal = lines.some(l =>
@@ -4562,6 +4572,261 @@ document.addEventListener('lc:storage-clean-orphans', async () => {
     }
 });
 
+function getLocalDeletedCommSet() {
+    const p = path.join(centralUserDataPath, 'data', '_local_deleted_comm_ids.json');
+    try {
+        if (fs.existsSync(p)) {
+            const arr = JSON.parse(fs.readFileSync(p, 'utf8'));
+            if (Array.isArray(arr)) return new Set(arr.map(String));
+        }
+    } catch (_) { }
+    return new Set();
+}
+
+function saveLocalDeletedCommSet(setObj) {
+    try {
+        const dataDir = path.join(centralUserDataPath, 'data');
+        if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+        fs.writeFileSync(path.join(dataDir, '_local_deleted_comm_ids.json'), JSON.stringify(Array.from(setObj)), 'utf8');
+    } catch (_) { }
+}
+
+function deleteLocalLineFiles(detail) {
+    const id = detail.id;
+    const num = detail.num;
+    const safeNum = num ? String(num).trim().replace(/[^a-zA-Z0-9_-]/g, '_') : null;
+    const allIds = new Set();
+    if (id) allIds.add(String(id));
+    if (Array.isArray(detail.ids)) {
+        detail.ids.forEach(x => x && allIds.add(String(x)));
+    }
+    const lineSounds = new Set();
+    const customDataPath = path.join(centralUserDataPath, 'data');
+    const linkyDir = path.join(centralUserDataPath, 'linky');
+
+    // A. Smazat odpovídající JSON soubory z centralUserDataPath/data
+    if (fs.existsSync(customDataPath)) {
+        try {
+            const jFiles = fs.readdirSync(customDataPath).filter(f => f.endsWith('.json') && f !== '_local_deleted_comm_ids.json');
+            jFiles.forEach(jf => {
+                const base = jf.replace('.json', '');
+                let shouldDel = false;
+                if (allIds.has(base) || (detail.commId && base === `comm_${detail.commId}`)) shouldDel = true;
+                if (safeNum && (base === safeNum || base === `user_${safeNum}` || base === `comm_${safeNum}` || jf.startsWith(`user_${safeNum}_`))) {
+                    if (detail.deleteAll) shouldDel = true;
+                }
+
+                const fp = path.join(customDataPath, jf);
+                try {
+                    const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+                    const parsedNum = parsed.num ? String(parsed.num).trim().replace(/[^a-zA-Z0-9_-]/g, '_') : null;
+                    const parsedVer = parsed.version || 'V1';
+                    if (parsed.id && allIds.has(String(parsed.id))) shouldDel = true;
+                    if (parsed.commId && allIds.has(String(parsed.commId))) shouldDel = true;
+                    if (safeNum && parsedNum === safeNum) {
+                        if (detail.deleteAll) shouldDel = true;
+                        if (detail.version && parsedVer === detail.version && !id) shouldDel = true;
+                    }
+                    if (shouldDel) {
+                        (parsed.stops || []).forEach(st => {
+                            const snd = st.audio || st.audio_file || (st.snd && st.snd.name);
+                            if (snd) lineSounds.add(path.basename(String(snd)).toLowerCase());
+                        });
+                        fs.unlinkSync(fp);
+                    }
+                } catch (_) {
+                    if (shouldDel) {
+                        try { fs.unlinkSync(fp); } catch (__) { }
+                    }
+                }
+            });
+        } catch (_) { }
+    }
+
+    // B. Smazat soubory z centralUserDataPath/linky (jen pokud neexistuje jiná lokální verze téže linky)
+    const remainingSameNum = Boolean(window.LC && window.LC.S && Array.isArray(window.LC.S.lines) && safeNum && window.LC.S.lines.some(x => x && !allIds.has(String(x.id)) && String(x.num || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_') === safeNum && (Boolean(x.source === 'comm' || String(x.id || '').startsWith('comm_')) === String(id || '').startsWith('comm_'))));
+    if (fs.existsSync(linkyDir) && (!remainingSameNum || detail.deleteAll)) {
+        try {
+            const isDeletingComm = String(id || '').startsWith('comm_');
+            const txtFiles = fs.readdirSync(linkyDir);
+            txtFiles.forEach(tf => {
+                let shouldDel = false;
+                allIds.forEach(targetId => {
+                    if (tf.includes(targetId)) shouldDel = true;
+                });
+                if (safeNum) {
+                    if (detail.deleteAll && (tf === `${safeNum}_custom.txt` || tf === `comm_${safeNum}_custom.txt` || tf === `${safeNum}.txt`)) {
+                        shouldDel = true;
+                    } else if (isDeletingComm && tf === `comm_${safeNum}_custom.txt`) {
+                        shouldDel = true;
+                    } else if (!isDeletingComm && tf === `${safeNum}_custom.txt`) {
+                        shouldDel = true;
+                    }
+                }
+                if (shouldDel) {
+                    try { fs.unlinkSync(path.join(linkyDir, tf)); } catch (_) { }
+                }
+            });
+        } catch (_) { }
+    }
+
+    // C. Smazat z VŠECH nainstalovaných verzí hry (userDataPath/versions/*) a jejich podsložek!
+    const versionsDir = path.join(userDataPath, 'versions');
+    if (fs.existsSync(versionsDir)) {
+        try {
+            const subdirs = fs.readdirSync(versionsDir);
+            subdirs.forEach(vName => {
+                const vFolder = path.join(versionsDir, vName);
+                const vLinkyDirs = findLinkyFoldersInVersion(vFolder);
+                vLinkyDirs.forEach(dir => {
+                    if (fs.existsSync(dir)) {
+                        try {
+                            const isDeletingComm = String(id || '').startsWith('comm_');
+                            const vFiles = fs.readdirSync(dir);
+                            vFiles.forEach(vf => {
+                                let shouldDel = false;
+                                allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
+                                if (safeNum && (!remainingSameNum || detail.deleteAll)) {
+                                    if (detail.deleteAll && (vf === `${safeNum}_custom.txt` || vf === `comm_${safeNum}_custom.txt` || vf === `${safeNum}.txt`)) shouldDel = true;
+                                    else if (isDeletingComm && vf === `comm_${safeNum}_custom.txt`) shouldDel = true;
+                                    else if (!isDeletingComm && vf === `${safeNum}_custom.txt`) shouldDel = true;
+                                }
+                                if (shouldDel) {
+                                    try { fs.unlinkSync(path.join(dir, vf)); } catch (_) { }
+                                }
+                            });
+                        } catch (_) { }
+                    }
+                });
+                const vDataDirs = findDataFoldersInVersion(vFolder);
+                vDataDirs.forEach(dir => {
+                    if (fs.existsSync(dir)) {
+                        try {
+                            const vFiles = fs.readdirSync(dir);
+                            vFiles.forEach(vf => {
+                                let shouldDel = false;
+                                allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
+                                if (safeNum && detail.deleteAll && (vf === `${safeNum}.json` || vf.startsWith(`user_${safeNum}_`) || vf.startsWith(`comm_${safeNum}`))) {
+                                    shouldDel = true;
+                                }
+                                if (shouldDel) {
+                                    try { fs.unlinkSync(path.join(dir, vf)); } catch (_) { }
+                                }
+                            });
+                        } catch (_) { }
+                    }
+                });
+            });
+        } catch (_) { }
+    }
+
+    // D. Smazat z DEV a lokálních adresářů
+    const devDirs = [
+        path.join(__dirname, '..', 'linky'),
+        path.join(__dirname, 'linky'),
+        path.join(__dirname, '..', 'data'),
+        path.join(__dirname, 'data')
+    ];
+    devDirs.forEach(d => {
+        if (fs.existsSync(d)) {
+            try {
+                const isDeletingComm = String(id || '').startsWith('comm_');
+                const dFiles = fs.readdirSync(d);
+                dFiles.forEach(df => {
+                    let shouldDel = false;
+                    allIds.forEach(targetId => { if (df.includes(targetId)) shouldDel = true; });
+                    if (safeNum && (!remainingSameNum || detail.deleteAll)) {
+                        if (detail.deleteAll && (df === `${safeNum}_custom.txt` || df === `comm_${safeNum}_custom.txt` || df === `${safeNum}.json`)) shouldDel = true;
+                        else if (isDeletingComm && df === `comm_${safeNum}_custom.txt`) shouldDel = true;
+                        else if (!isDeletingComm && df === `${safeNum}_custom.txt`) shouldDel = true;
+                    }
+                    if (shouldDel) {
+                        try { fs.unlinkSync(path.join(d, df)); } catch (_) { }
+                    }
+                });
+            } catch (_) { }
+        }
+    });
+
+    try {
+        if (typeof ipcRenderer !== 'undefined' && ipcRenderer.invoke) {
+            ipcRenderer.invoke('purge-custom-route-cache', { lineNum: num, id: id });
+        }
+    } catch (_) { }
+
+    return { lineSounds, allIds };
+}
+
+document.addEventListener('lc:line-delete-batch', async (e) => {
+    const detail = e.detail || {};
+    const actions = Array.isArray(detail.actions) ? detail.actions : [];
+    if (!actions.length) return;
+    try {
+        const localActions = actions.filter(a => a && a.kind === 'local');
+        const commActions = actions.filter(a => a && a.kind === 'comm');
+        const commDeletedIds = new Set(commActions.map(a => a.commId ? String(a.commId) : '').filter(Boolean));
+        const ignoredSet = getLocalDeletedCommSet();
+        let anySoundRemoved = false;
+
+        for (const la of localActions) {
+            const { lineSounds } = deleteLocalLineFiles({ id: la.id, commId: la.commId, num: la.num, version: la.version });
+            if (lineSounds && lineSounds.size > 0) anySoundRemoved = true;
+            if (la.commId && !commDeletedIds.has(String(la.commId))) {
+                ignoredSet.add(String(la.commId));
+            }
+        }
+        commDeletedIds.forEach(cid => ignoredSet.delete(cid));
+        saveLocalDeletedCommSet(ignoredSet);
+
+        if (commActions.length > 0) {
+            const cfg = loadConfig();
+            for (const ca of commActions) {
+                try {
+                    await authFetch(`${API_BASE}/api/community-routes/delete`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            route_id: ca.commId || (String(ca.id || '').startsWith('comm_') ? String(ca.id).replace('comm_', '') : undefined),
+                            route_number: ca.num || undefined,
+                            version: ca.version || undefined,
+                            author_id: cfg.discord_id || cfg.email || currentHWID,
+                            discord_id: cfg.discord_id || (cfg.email ? 'email-' + cfg.email : currentHWID),
+                            author_name: cfg.discord_nick || cfg.email || 'Hráč'
+                        })
+                    }, 10000);
+                } catch (_) { }
+            }
+            if (typeof syncLocalLinesWithDatabase === 'function') {
+                await syncLocalLinesWithDatabase();
+            }
+            const [updatedComm, allAdmin] = await Promise.all([
+                loadCommunityEditorLines(),
+                loadPendingAdminQueue()
+            ]);
+            if (window.LC) {
+                if (window.LC.setComm) window.LC.setComm(updatedComm);
+                if (window.LC.setAdminRoutes) window.LC.setAdminRoutes(allAdmin);
+                else if (window.LC.setQueue) window.LC.setQueue(allAdmin);
+                if (window.LC.renderComm) window.LC.renderComm();
+                if (window.LC.renderMine) window.LC.renderMine();
+            }
+        } else if (window.LC) {
+            if (window.LC.renderMine) window.LC.renderMine();
+            if (window.LC.renderComm) window.LC.renderComm();
+        }
+
+        reconcileLinesWithGameApplication();
+        try { if (typeof ipcRenderer !== 'undefined' && ipcRenderer.send) ipcRenderer.send('notify-routes-updated'); } catch (_) { }
+        if (anySoundRemoved) {
+            setTimeout(() => {
+                try { document.dispatchEvent(new CustomEvent('lc:storage-clean-orphans')); } catch (_) { }
+            }, 250);
+        }
+    } catch (err) {
+        console.warn('Chyba při dávkovém mazání linky:', err);
+    }
+});
+
 document.addEventListener('lc:line-delete', async (e) => {
     const detail = e.detail || {};
     const id = detail.id;
@@ -4570,170 +4835,10 @@ document.addEventListener('lc:line-delete', async (e) => {
     try {
         const isUnpub = Boolean(detail.unpublish);
         const safeNum = num ? String(num).trim().replace(/[^a-zA-Z0-9_-]/g, '_') : null;
-        const allIds = new Set();
-        if (id) allIds.add(String(id));
-        if (Array.isArray(detail.ids)) {
-            detail.ids.forEach(x => x && allIds.add(String(x)));
-        }
 
         // Pokud jde pouze o smazání z veřejné komunity (unpublish), NEMAZAT lokální soubor z PC
         if (!isUnpub) {
-            const customDataPath = path.join(centralUserDataPath, 'data');
-            const linkyDir = path.join(centralUserDataPath, 'linky');
-            const lineSounds = new Set();
-
-            // A. Smazat odpovídající JSON soubory z centralUserDataPath/data
-            if (fs.existsSync(customDataPath)) {
-                try {
-                    const jFiles = fs.readdirSync(customDataPath).filter(f => f.endsWith('.json'));
-                    jFiles.forEach(jf => {
-                        const base = jf.replace('.json', '');
-                        let shouldDel = false;
-                        if (allIds.has(base) || (detail.commId && base === `comm_${detail.commId}`)) shouldDel = true;
-                        if (safeNum && (base === safeNum || base === `user_${safeNum}` || base === `comm_${safeNum}` || jf.startsWith(`user_${safeNum}_`))) {
-                            if (detail.deleteAll) shouldDel = true;
-                        }
-
-                        const fp = path.join(customDataPath, jf);
-                        try {
-                            const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
-                            const parsedNum = parsed.num ? String(parsed.num).trim().replace(/[^a-zA-Z0-9_-]/g, '_') : null;
-                            const parsedVer = parsed.version || 'V1';
-                            if (parsed.id && allIds.has(String(parsed.id))) shouldDel = true;
-                            if (parsed.commId && allIds.has(String(parsed.commId))) shouldDel = true;
-                            if (safeNum && parsedNum === safeNum) {
-                                if (detail.deleteAll) shouldDel = true;
-                                if (detail.version && parsedVer === detail.version && !id) shouldDel = true;
-                            }
-                            if (shouldDel) {
-                                (parsed.stops || []).forEach(st => {
-                                    const snd = st.audio || st.audio_file || (st.snd && st.snd.name);
-                                    if (snd) lineSounds.add(path.basename(String(snd)).toLowerCase());
-                                });
-                                fs.unlinkSync(fp);
-                            }
-                        } catch (_) {
-                            if (shouldDel) {
-                                try { fs.unlinkSync(fp); } catch (__) { }
-                            }
-                        }
-                    });
-                } catch (_) { }
-            }
-
-            // B. Smazat soubory z centralUserDataPath/linky (jen pokud neexistuje jiná lokální verze téže linky)
-            const remainingSameNum = Boolean(window.LC && window.LC.S && Array.isArray(window.LC.S.lines) && safeNum && window.LC.S.lines.some(x => x && !allIds.has(String(x.id)) && String(x.num || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_') === safeNum && (Boolean(x.source === 'comm' || String(x.id || '').startsWith('comm_')) === String(id || '').startsWith('comm_'))));
-            if (fs.existsSync(linkyDir) && (!remainingSameNum || detail.deleteAll)) {
-                try {
-                    const isDeletingComm = String(id || '').startsWith('comm_');
-                    const txtFiles = fs.readdirSync(linkyDir);
-                    txtFiles.forEach(tf => {
-                        let shouldDel = false;
-                        allIds.forEach(targetId => {
-                            if (tf.includes(targetId)) shouldDel = true;
-                        });
-                        if (safeNum) {
-                            if (detail.deleteAll && (tf === `${safeNum}_custom.txt` || tf === `comm_${safeNum}_custom.txt` || tf === `${safeNum}.txt`)) {
-                                shouldDel = true;
-                            } else if (isDeletingComm && tf === `comm_${safeNum}_custom.txt`) {
-                                shouldDel = true;
-                            } else if (!isDeletingComm && tf === `${safeNum}_custom.txt`) {
-                                shouldDel = true;
-                            }
-                        }
-                        if (shouldDel) {
-                            try { fs.unlinkSync(path.join(linkyDir, tf)); } catch (_) { }
-                        }
-                    });
-                } catch (_) { }
-            }
-
-            // C. Smazat z VŠECH nainstalovaných verzí hry (userDataPath/versions/*) a jejich podsložek!
-            const versionsDir = path.join(userDataPath, 'versions');
-            if (fs.existsSync(versionsDir)) {
-                try {
-                    const subdirs = fs.readdirSync(versionsDir);
-                    subdirs.forEach(vName => {
-                        const vFolder = path.join(versionsDir, vName);
-                        // Linky složky ve verzi
-                        const vLinkyDirs = findLinkyFoldersInVersion(vFolder);
-                        vLinkyDirs.forEach(dir => {
-                            if (fs.existsSync(dir)) {
-                                try {
-                                    const isDeletingComm = String(id || '').startsWith('comm_');
-                                    const vFiles = fs.readdirSync(dir);
-                                    vFiles.forEach(vf => {
-                                        let shouldDel = false;
-                                        allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
-                                        if (safeNum && (!remainingSameNum || detail.deleteAll)) {
-                                            if (detail.deleteAll && (vf === `${safeNum}_custom.txt` || vf === `comm_${safeNum}_custom.txt` || vf === `${safeNum}.txt`)) shouldDel = true;
-                                            else if (isDeletingComm && vf === `comm_${safeNum}_custom.txt`) shouldDel = true;
-                                            else if (!isDeletingComm && vf === `${safeNum}_custom.txt`) shouldDel = true;
-                                        }
-                                        if (shouldDel) {
-                                            try { fs.unlinkSync(path.join(dir, vf)); } catch (_) { }
-                                        }
-                                    });
-                                } catch (_) { }
-                            }
-                        });
-                        // Data složky ve verzi
-                        const vDataDirs = findDataFoldersInVersion(vFolder);
-                        vDataDirs.forEach(dir => {
-                            if (fs.existsSync(dir)) {
-                                try {
-                                    const vFiles = fs.readdirSync(dir);
-                                    vFiles.forEach(vf => {
-                                        let shouldDel = false;
-                                        allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
-                                        if (safeNum && detail.deleteAll && (vf === `${safeNum}.json` || vf.startsWith(`user_${safeNum}_`) || vf.startsWith(`comm_${safeNum}`))) {
-                                            shouldDel = true;
-                                        }
-                                        if (shouldDel) {
-                                            try { fs.unlinkSync(path.join(dir, vf)); } catch (_) { }
-                                        }
-                                    });
-                                } catch (_) { }
-                            }
-                        });
-                    });
-                } catch (_) { }
-            }
-
-            // D. Smazat z DEV a lokálních adresářů
-            const devDirs = [
-                path.join(__dirname, '..', 'linky'),
-                path.join(__dirname, 'linky'),
-                path.join(__dirname, '..', 'data'),
-                path.join(__dirname, 'data')
-            ];
-            devDirs.forEach(d => {
-                if (fs.existsSync(d)) {
-                    try {
-                        const isDeletingComm = String(id || '').startsWith('comm_');
-                        const dFiles = fs.readdirSync(d);
-                        dFiles.forEach(df => {
-                            let shouldDel = false;
-                            allIds.forEach(targetId => { if (df.includes(targetId)) shouldDel = true; });
-                            if (safeNum && (!remainingSameNum || detail.deleteAll)) {
-                                if (detail.deleteAll && (df === `${safeNum}_custom.txt` || df === `comm_${safeNum}_custom.txt` || df === `${safeNum}.json`)) shouldDel = true;
-                                else if (isDeletingComm && df === `comm_${safeNum}_custom.txt`) shouldDel = true;
-                                else if (!isDeletingComm && df === `${safeNum}_custom.txt`) shouldDel = true;
-                            }
-                            if (shouldDel) {
-                                try { fs.unlinkSync(path.join(d, df)); } catch (_) { }
-                            }
-                        });
-                    } catch (_) { }
-                }
-            });
-
-            // E. Pročistit in-memory cache v main procesu
-            try {
-                if (typeof ipcRenderer !== 'undefined' && ipcRenderer.invoke) {
-                    ipcRenderer.invoke('purge-custom-route-cache', { lineNum: num, id: id });
-                }
-            } catch (_) { }
+            const { lineSounds, allIds } = deleteLocalLineFiles(detail);
 
             // F. Aktualizovat stav v launcheru (S.lines / S.comm) a obnovit UI + správce úložiště
             if (window.LC && window.LC.S) {
@@ -4780,7 +4885,7 @@ document.addEventListener('lc:line-delete', async (e) => {
         }
 
         // 2. Požadavek na server pro komunitní / zveřejněné linky
-        const isInstalledOnly = Boolean(detail.isInstalledOnly);
+        const isInstalledOnly = Boolean(detail.isInstalledOnly) || Boolean(detail.localOnly);
         if (!isInstalledOnly && (detail.unpublish || detail.isPublished || (detail.deleteAll && !String(id).startsWith('comm_')))) {
             const cfg = loadConfig();
             try {
@@ -5374,6 +5479,10 @@ document.addEventListener('lc:community-download', async (e) => {
     };
     if (!lineData.tags.includes('Komunita')) lineData.tags.unshift('Komunita');
     fs.writeFileSync(path.join(customDataPath, `comm_${id}.json`), JSON.stringify(lineData, null, 2), 'utf8');
+    try {
+        const ign = getLocalDeletedCommSet();
+        if (ign.delete(String(id))) saveLocalDeletedCommSet(ign);
+    } catch (_) { }
     syncRouteFileToLinky(lineData);
     commItem.state = 'installed';
     try { if (typeof ipcRenderer !== 'undefined' && ipcRenderer.send) ipcRenderer.send('notify-routes-updated'); } catch (_) { }

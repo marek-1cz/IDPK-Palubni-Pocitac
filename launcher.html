@@ -1249,6 +1249,41 @@ button.chip.dl:hover{border-color:var(--blue);color:#fff}
   </div>
 </div>
 
+<!-- ===== Smazání verzí linky (Moje linky) ===== -->
+<div class="modal" id="mine-delete-modal" hidden>
+  <div class="mbox" style="width:660px;max-width:94vw;text-align:left;">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:12px;">
+      <div class="mico r" style="margin:0;"><svg class="ic"><use href="#i-trash"/></svg></div>
+      <div>
+        <h3 id="md-title" style="margin:0;font-size:16px;">Smazat linku</h3>
+        <small id="md-sub" style="color:var(--dim);">Vyberte, které verze chcete smazat z vlastních linek (PC) nebo z veřejné komunity. Můžete vybrat i více možností najednou.</small>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <button class="btn xs ghost" id="md-sel-local">Vybrat vše: Vlastní linka (PC)</button>
+      <button class="btn xs ghost" id="md-sel-comm">Vybrat vše: Komunita</button>
+      <button class="btn xs ghost" id="md-sel-none">Zrušit výběr</button>
+    </div>
+    <div style="max-height:300px;overflow-y:auto;border:1px solid var(--line2);border-radius:10px;background:rgba(0,0,0,0.22);">
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+        <thead>
+          <tr style="border-bottom:1px solid var(--line2);background:rgba(255,255,255,0.04);color:var(--dim);text-align:left;">
+            <th style="padding:9px 12px;width:72px;">Verze</th>
+            <th style="padding:9px 12px;">Linka / stav</th>
+            <th style="padding:9px 12px;width:165px;">Vlastní linka (PC)</th>
+            <th style="padding:9px 12px;width:165px;">Komunita</th>
+          </tr>
+        </thead>
+        <tbody id="md-tbody"></tbody>
+      </table>
+    </div>
+    <div class="acts row2" style="margin-top:14px;">
+      <button class="btn" id="md-cancel">Zrušit</button>
+      <button class="btn solid-danger" id="md-confirm" disabled><svg class="ic"><use href="#i-trash"/></svg>Smazat vybrané</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===== Správce úložiště linek ===== -->
 <div class="modal" id="storage-mgr-modal" hidden>
   <div class="mbox" style="width:620px; text-align:left;">
@@ -2362,9 +2397,10 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   window.__syncAdmin = syncAdminTab;
 
   S._mineActiveVer = S._mineActiveVer || {};
+  const countUniqueMine = (list) => new Set((list || []).filter(Boolean).map(l => String(l.num).trim())).size;
   function renderMine(flashId) {
     const q = $('ed-search').value.trim().toLowerCase(), f = S.mineFilter;
-    $('cnt-mine').textContent = S.lines.length;
+    $('cnt-mine').textContent = countUniqueMine(S.lines);
     const arr = S.lines.filter((l) => (!q || (l.num + ' ' + l.name + ' ' + l.dest).toLowerCase().includes(q)) && (
       f === 'all' ||
       (f === 'comm' && (l.source === 'comm' || (l.tags || []).includes('Komunita') || String(l.id).startsWith('comm_'))) ||
@@ -2405,7 +2441,6 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
       const st = STAT[l.status] || ['Neznámý', ''], a = annOf(l), full = a === l.stops.length;
       const vBadge = '<span class="badge" style="background:rgba(56,189,248,0.2);color:#38bdf8;font-weight:700;font-size:11px;margin-left:4px;">' + esc(l.version || 'V1') + '</span>';
 
-      // Přepínač verzí pokud jich je více
       // Přepínač verzí pokud jich je více, plus tlačítko Historie verzí
       let verSwitchHtml = '<div class="ver-switcher" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin:4px 0 8px;">';
       if (vers.length > 1) {
@@ -2413,8 +2448,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
           vers.map(vLine => {
             const isAct = vLine.id === l.id;
             return '<span class="chip ' + (isAct ? 'on' : '') + '" data-mine-pick-ver="' + vLine.id + '" data-num="' + esc(numKey) + '" style="padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;border-radius:6px;' + (isAct ? 'background:#2563eb;color:#fff;border-color:transparent;' : 'background:rgba(255,255,255,0.06);color:var(--dim);border:1px solid rgba(255,255,255,0.1);') + '">' + esc(vLine.version || 'V1') + '</span>';
-          }).join('') +
-          '<button class="btn xs ghost danger" data-a="del-ver" data-id="' + l.id + '" title="Smazat pouze tuto zvolenou verzi (' + esc(l.version || 'V1') + ')" style="padding:1px 7px;font-size:10.5px;height:22px;border-radius:6px;">Smazat ' + esc(l.version || 'V1') + '</button>';
+          }).join('');
       }
       verSwitchHtml += '<button class="btn xs ghost" data-a="history" data-num="' + esc(numKey) + '" title="Zobrazit historii vydání verzí této linky" style="padding:1px 8px;font-size:10.5px;height:22px;border-radius:6px;gap:4px;margin-left:auto;">' + ic('clock') + 'Historie verzí</button></div>';
 
@@ -2429,7 +2463,6 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
           } else {
             main += '<button class="btn" disabled style="color:#93c5fd;font-weight:700;">' + ic('check') + 'Zveřejněno</button>';
           }
-          main += '<button class="btn sm ghost danger" data-a="unpub" data-id="' + l.id + '" title="Smazat tuto verzi z veřejné nabídky komunity">Smazat z komunity</button>';
         }
       } else {
         main += '<button class="btn" disabled style="color:#38bdf8">' + ic('check') + 'Nainstalováno</button>';
@@ -2474,61 +2507,23 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
         openEdit(l);
       } else if (a === 'pub') {
         openPublish(l);
-      } else if (a === 'unpub') {
-        const curVer = l.version || 'V1';
-        confirmBox({
-          title: `Smazat linku ${l.num} (${curVer}) z komunity?`,
-          desc: `Linka bude smazána z veřejné nabídky komunity. Noví uživatelé ji již neuvidí. Hráči, kteří ji už mají staženou, si ji mohou ponechat nebo ji najdou v dolní sekci „Již smazané komunitní linky“, odkud ji mohou odinstalovat. Vám zůstane uložena lokálně.`,
-          yes: 'Smazat z komunity'
-        }, () => {
-          l.status = 'local';
-          delete l.published;
-          delete l.reject;
-          delete l.downloads_enabled;
-          const foundCommItem = (S.comm || []).find(c => String(c.num).trim() === String(l.num).trim() && (c.version || 'V1') === curVer);
-          const foundCommId = l.commId || (foundCommItem ? foundCommItem.id : null);
-          delete l.commId;
-          S.comm = (S.comm || []).filter(c => !(String(c.num).trim() === String(l.num).trim() && (c.version || 'V1') === curVer));
-          emit('line-delete', { id: l.id, num: l.num, version: curVer, unpublish: true, isPublished: true, commId: foundCommId });
-          emit('line-save', { line: l });
-          renderMine(l.id);
-          renderComm();
-          toast('ok', 'Linka smazána z komunity', 'Odstranili jste linku z veřejné komunity. Ve vašem účtu zůstala jako lokální.');
-        });
       } else if (a === 'export') {
         emit('line-export', { id: l.id });
-      } else if (a === 'del-ver') {
-        const curVer = l.version || 'V1';
-        const foundCommItem = (S.comm || []).find(c => String(c.num).trim() === String(l.num).trim() && (c.version || 'V1') === curVer);
-        const foundCommId = l.commId || (foundCommItem ? foundCommItem.id : null);
-        const isPub = Boolean(foundCommItem) || l.status === 'published' || l.status === 'pending' || Boolean(l.commId);
-        confirmBox({
-          title: `Smazat pouze verzi ${curVer} linky ${l.num}?`,
-          desc: isPub
-            ? `Tato konkrétní verze (${curVer}) bude odstraněna z vašeho účtu (PC) i z veřejné komunity. Ostatní verze linky zůstanou zachovány.`
-            : `Tato konkrétní verze (${curVer}) bude odstraněna z disku. Ostatní verze linky zůstanou zachovány.`,
-          yes: `Smazat verzi ${curVer}`
-        }, () => {
-          S.lines = S.lines.filter((x) => x.id !== l.id);
-          delete S._mineActiveVer[String(l.num).trim()];
-          S.comm = (S.comm || []).filter(c => !(String(c.num).trim() === String(l.num).trim() && (c.version || 'V1') === curVer));
-          renderMine();
-          renderComm();
-          toast('info', `Verze ${curVer} linky ${l.num} smazána`);
-          emit('line-delete', { id: l.id, num: l.num, version: curVer, isPublished: isPub, commId: foundCommId });
-        });
       } else if (a === 'del') {
-        if (l.source === 'comm' || String(l.id).startsWith('comm_')) {
+        const numKey = String(l.num).trim();
+        const sameNumLines = S.lines.filter(x => String(x.num).trim() === numKey);
+        const ownCommVers = (S.comm || []).filter(c => String(c.num).trim() === numKey && c.isOwnAuthor && !c.is_deleted_by_author);
+        const isPureInstalledComm = sameNumLines.every(x => x.source === 'comm' || String(x.id).startsWith('comm_')) && ownCommVers.length === 0 && sameNumLines.length <= 1;
+        if (isPureInstalledComm) {
           confirmBox({
             title: `Odinstalovat linku ${l.num} z PC?`,
             desc: `Tato komunitní linka bude zcela smazána z vašeho počítače. Můžete si ji kdykoliv znovu stáhnout ze záložky Komunitní linky.`,
             yes: 'Odinstalovat z PC'
           }, () => {
-            const sameNumLines = S.lines.filter(x => String(x.num).trim() === String(l.num).trim());
             const idsToDelete = sameNumLines.map(x => x.id);
             S.lines = S.lines.filter((x) => !idsToDelete.includes(x.id));
-            delete S._mineActiveVer[String(l.num).trim()];
-            const cItem = (S.comm || []).find(c => String(c.num).trim() === String(l.num).trim() || c.id === l.commId);
+            delete S._mineActiveVer[numKey];
+            const cItem = (S.comm || []).find(c => String(c.num).trim() === numKey || c.id === l.commId);
             if (cItem) cItem.state = 'idle';
             renderMine();
             renderComm();
@@ -2537,30 +2532,126 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
           });
           return;
         }
-        const sameNumLines = S.lines.filter(x => String(x.num).trim() === String(l.num).trim());
-        const hasMultiple = sameNumLines.length > 1;
-        const verList = sameNumLines.map(x => x.version || 'V1').join(', ');
-        confirmBox({
-          title: `Smazat linku ${l.num}?`,
-          desc: hasMultiple
-            ? `Tato akce smaže linku ${l.num} včetně všech jejích verzí (${verList}) z vašeho počítače a stáhne ji z komunitní nabídky.`
-            : `Linka ${l.num} bude odstraněna z vašeho počítače i ze simulátoru a stažena z komunitní nabídky.`,
-          yes: hasMultiple ? 'Smazat všechny verze' : 'Smazat linku'
-        }, () => {
-          const idsToDelete = sameNumLines.map(x => x.id);
-          const foundCommItem = (S.comm || []).find(c => String(c.num).trim() === String(l.num).trim());
-          const foundCommId = l.commId || (foundCommItem ? foundCommItem.id : null) || (sameNumLines.find(x => x.commId) ? sameNumLines.find(x => x.commId).commId : null);
-          const isPub = Boolean(foundCommItem) || sameNumLines.some(x => x.status === 'published' || x.commId);
-          S.lines = S.lines.filter((x) => !idsToDelete.includes(x.id));
-          delete S._mineActiveVer[String(l.num).trim()];
-          S.comm = (S.comm || []).filter(c => String(c.num).trim() !== String(l.num).trim());
-          renderMine();
-          renderComm();
-          toast('info', `Linka ${l.num} smazána`);
-          emit('line-delete', { id: l.id, ids: idsToDelete, num: l.num, deleteAll: true, isPublished: isPub, commId: foundCommId });
-        });
+        openMineDeleteModal(numKey);
       }
     }));
+  }
+
+  function openMineDeleteModal(numKey) {
+    const localVers = S.lines.filter(x => String(x.num).trim() === numKey);
+    const commVers = (S.comm || []).filter(c => String(c.num).trim() === numKey && c.isOwnAuthor && !c.is_deleted_by_author);
+    const verMap = new Map();
+    const normVer = (v) => String(v || 'V1').trim().toUpperCase();
+
+    for (const lv of localVers) {
+      const vk = normVer(lv.version);
+      if (!verMap.has(vk)) verMap.set(vk, { ver: lv.version || vk, local: null, comm: null });
+      verMap.get(vk).local = lv;
+    }
+    for (const cv of commVers) {
+      const vk = normVer(cv.version);
+      if (!verMap.has(vk)) verMap.set(vk, { ver: cv.version || vk, local: null, comm: null });
+      verMap.get(vk).comm = cv;
+    }
+    for (const lv of localVers) {
+      const vk = normVer(lv.version);
+      const entry = verMap.get(vk);
+      if (entry && !entry.comm && (lv.status === 'published' || lv.status === 'pending' || lv.commId) && lv.source !== 'comm') {
+        entry.comm = { id: lv.commId || null, num: numKey, version: lv.version || vk, pending: lv.status === 'pending' };
+      }
+    }
+
+    const rows = Array.from(verMap.values()).sort((a, b) => {
+      const vA = parseInt(String(a.ver).replace(/\D/g, ''), 10) || 1;
+      const vB = parseInt(String(b.ver).replace(/\D/g, ''), 10) || 1;
+      return vB - vA;
+    });
+
+    $('md-title').textContent = `Smazat verze linky ${numKey}`;
+    $('md-tbody').innerHTML = rows.map(r => {
+      const verStr = esc(r.ver);
+      const lv = r.local;
+      const cv = r.comm;
+      const title = esc((lv && lv.name) || (cv && cv.name) || ('Linka ' + numKey));
+      const stInfo = lv
+        ? (STAT[lv.status] ? STAT[lv.status][0] : (lv.source === 'comm' ? 'Stažená' : 'Lokální'))
+        : 'Pouze v komunitě';
+      const localCell = lv
+        ? `<label style="display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--text);font-weight:600;"><input type="checkbox" class="md-chk md-chk-local" data-ver="${verStr}" data-local-id="${esc(lv.id)}" data-comm-id="${esc(lv.commId || (cv && cv.id) || '')}" style="width:15px;height:15px;accent-color:#ef4444;"> Smazat vlastní</label>`
+        : `<span style="color:var(--dim);font-size:11.5px;">Není v PC</span>`;
+      const commCell = cv
+        ? `<label style="display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--text);font-weight:600;"><input type="checkbox" class="md-chk md-chk-comm" data-ver="${verStr}" data-comm-id="${esc(cv.id || (lv && lv.commId) || '')}" data-local-id="${esc(lv ? lv.id : '')}" style="width:15px;height:15px;accent-color:#f59e0b;"> Smazat z komunity</label>`
+        : `<span style="color:var(--dim);font-size:11.5px;">Není v komunitě</span>`;
+      return `<tr style="border-bottom:1px solid var(--line2);">
+        <td style="padding:10px 12px;"><span class="badge" style="background:rgba(56,189,248,0.2);color:#38bdf8;font-weight:800;">${verStr}</span></td>
+        <td style="padding:10px 12px;"><b style="display:block;color:var(--text);">${title}</b><small style="color:var(--dim);">${esc(stInfo)}</small></td>
+        <td style="padding:10px 12px;">${localCell}</td>
+        <td style="padding:10px 12px;">${commCell}</td>
+      </tr>`;
+    }).join('');
+
+    const syncConfirmBtn = () => {
+      const checked = $$('#md-tbody input.md-chk:checked').length;
+      $('md-confirm').disabled = checked === 0;
+      $('md-confirm').textContent = checked > 0 ? `Smazat vybrané (${checked})` : 'Smazat vybrané';
+    };
+    $$('#md-tbody input.md-chk').forEach(chk => (chk.onchange = syncConfirmBtn));
+    $('md-sel-local').onclick = () => { $$('#md-tbody input.md-chk-local').forEach(c => (c.checked = true)); syncConfirmBtn(); };
+    $('md-sel-comm').onclick = () => { $$('#md-tbody input.md-chk-comm').forEach(c => (c.checked = true)); syncConfirmBtn(); };
+    $('md-sel-none').onclick = () => { $$('#md-tbody input.md-chk').forEach(c => (c.checked = false)); syncConfirmBtn(); };
+    $('md-cancel').onclick = () => closeModal('mine-delete-modal');
+    syncConfirmBtn();
+
+    $('md-confirm').onclick = () => {
+      const localChecks = $$('#md-tbody input.md-chk-local:checked');
+      const commChecks = $$('#md-tbody input.md-chk-comm:checked');
+      if (!localChecks.length && !commChecks.length) return;
+
+      const localIds = new Set(localChecks.map(c => c.dataset.localId).filter(Boolean));
+      const commVers = new Set(commChecks.map(c => String(c.dataset.ver || '').toUpperCase()));
+      const actions = [];
+
+      localChecks.forEach(c => {
+        const ver = c.dataset.ver || 'V1';
+        const lid = c.dataset.localId;
+        const cid = c.dataset.commId || null;
+        actions.push({ kind: 'local', id: lid, commId: cid, num: numKey, version: ver });
+        S.lines = S.lines.filter(x => String(x.id) !== String(lid));
+      });
+      commChecks.forEach(c => {
+        const ver = c.dataset.ver || 'V1';
+        const cid = c.dataset.commId || null;
+        const lid = c.dataset.localId || null;
+        actions.push({ kind: 'comm', id: lid, commId: cid, num: numKey, version: ver });
+        if (cid) {
+          S.comm = (S.comm || []).filter(x => String(x.id) !== String(cid));
+        } else {
+          S.comm = (S.comm || []).filter(x => !(String(x.num).trim() === numKey && String(x.version || 'V1').toUpperCase() === ver.toUpperCase()));
+        }
+        // Pokud si uživatel lokální kopii ponechal (nezaškrtl Smazat vlastní), přepnout ji zpět na lokální
+        if (lid && !localIds.has(lid)) {
+          const kept = S.lines.find(x => String(x.id) === String(lid));
+          if (kept) {
+            kept.status = 'local';
+            delete kept.published;
+            delete kept.reject;
+            delete kept.downloads_enabled;
+            delete kept.commId;
+            emit('line-save', { line: kept });
+          }
+        }
+      });
+
+      delete S._mineActiveVer[numKey];
+      delete S._cmActiveVer[numKey];
+      closeModal('mine-delete-modal');
+      renderMine();
+      renderComm();
+      toast('ok', `Smazáno (${actions.length})`, `Vybrané položky linky ${numKey} byly odstraněny.`);
+      emit('line-delete-batch', { num: numKey, actions, keptLocalIds: Array.from(localIds), removedCommVers: Array.from(commVers) });
+    };
+
+    openModal('mine-delete-modal');
   }
   $('ed-search').oninput = () => renderMine();
   $$('#mine-chips .chip').forEach((b) => (b.onclick = () => { S.mineFilter = b.dataset.f; $$('#mine-chips .chip').forEach((x) => x.classList.toggle('on', x === b)); renderMine(); }));
@@ -2721,9 +2812,6 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
       const stopCnt = (c.stops && c.stops.length) ? c.stops.length : 0;
       const pvBtn = '<button class="btn sm ghost" data-pv="' + c.id + '" style="margin-top:6px;width:100%">' + ic('map') + 'Náhled trasy' + (stopCnt ? ' (' + stopCnt + ' zastávek)' : '') + '</button>';
       const curVer = c.version || 'V1';
-      const authorDelBtn = c.isOwnAuthor
-        ? '<button class="btn sm danger ghost" data-author-del-ver="' + c.id + '" data-num="' + esc(c.num) + '" data-ver="' + esc(curVer) + '" style="margin-top:6px;width:100%" title="Smazat pouze verzi ' + esc(curVer) + ' z komunity / účtu">' + ic('trash') + 'Smazat ' + esc(curVer) + ' z komunity</button>'
-        : '';
 
       let verSwitcher = '';
       if (versions.length > 1) {
@@ -2745,7 +2833,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
         '<div class="meta"><span class="badge ' + t[1] + '">' + t[0] + '</span><span class="badge">' + ic('sound') + vo[0] + '</span>' + (c.scope === 'cr' ? '<span class="badge c">Data ČR</span>' : '') + (c.isNew ? '<span class="badge g">Nové</span>' : '') + (c.downloads_enabled === 0 ? '<span class="badge p">Stahování vypnuto</span>' : '') + '<span class="badge" style="background:rgba(56,189,248,0.2);color:#38bdf8;font-weight:700;">' + (c.version || 'V1') + '</span></div>' +
         descHtml +
         '<div class="meta"><span>' + ic('download') + c.dl + '</span><span>' + ic('box') + esc(c.size) + '</span></div>' +
-        (c.tags && c.tags.length ? '<div class="tags">' + c.tags.map((x) => '<span class="tag">' + esc(x) + '</span>').join('') + '</div>' : '') + btn + pvBtn + authorDelBtn + '</div>';
+        (c.tags && c.tags.length ? '<div class="tags">' + c.tags.map((x) => '<span class="tag">' + esc(x) + '</span>').join('') + '</div>' : '') + btn + pvBtn + '</div>';
     }).join('');
 
     // Již smazané komunitní linky (které hráč ještě má v PC)
@@ -2802,41 +2890,6 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
         renderComm();
         renderMine();
         toast('info', `Linka ${num} byla odinstalována z vašeho PC.`);
-      });
-    }));
-    $$('#cm-grid button[data-author-del-ver]').forEach((b) => (b.onclick = () => {
-      const cid = b.dataset.authorDelVer;
-      const num = b.dataset.num;
-      const ver = b.dataset.ver || 'V1';
-      const localMatch = (S.lines || []).find(l => (String(l.commId || '') === String(cid)) || (String(l.num).trim() === String(num).trim() && (l.version || 'V1') === ver));
-      confirmBox({
-        title: `Smazat verzi ${ver} linky ${num}?`,
-        desc: `Tato konkrétní verze (${ver}) bude odstraněna z veřejné nabídky komunity. Ostatní verze zůstanou zachovány.`,
-        yes: `Smazat verzi ${ver}`,
-        checkLabel: localMatch ? `Zároveň smazat verzi ${ver} i z mého účtu (Moje linky)` : ''
-      }, (alsoAccount) => {
-        S.comm = (S.comm || []).filter(x => String(x.id) !== String(cid));
-        delete S._cmActiveVer[String(num).trim()];
-        if (localMatch) {
-          if (alsoAccount) {
-            S.lines = (S.lines || []).filter(x => String(x.id) !== String(localMatch.id));
-            delete S._mineActiveVer[String(num).trim()];
-            emit('line-delete', { id: localMatch.id, commId: cid, num: num, version: ver, isPublished: true });
-          } else {
-            localMatch.status = 'local';
-            delete localMatch.published;
-            delete localMatch.reject;
-            delete localMatch.downloads_enabled;
-            delete localMatch.commId;
-            emit('line-delete', { id: localMatch.id, commId: cid, num: num, version: ver, unpublish: true, isPublished: true });
-            emit('line-save', { line: localMatch });
-          }
-        } else {
-          emit('line-delete', { id: 'comm_' + cid, commId: cid, num: num, version: ver, unpublish: true, isPublished: true });
-        }
-        renderComm();
-        renderMine();
-        toast('ok', alsoAccount ? `Verze ${ver} smazána z komunity i účtu` : `Verze ${ver} smazána z komunity`);
       });
     }));
     S._cmShown = true;

@@ -1001,44 +1001,105 @@ function getSearchDirectories(subFolder) {
     if (typeof PATH_EXE !== 'undefined' && PATH_EXE) dirs.push(path.join(PATH_EXE, subFolder));
     if (typeof PATH_DEV !== 'undefined' && PATH_DEV) dirs.push(path.join(PATH_DEV, subFolder));
     if (process.resourcesPath) dirs.push(path.join(process.resourcesPath, subFolder));
+
+    // V nainstalovaném Launcheru jsou herní složky (linky/, zvuky/) uvnitř stažených verzí hry (AppData/.../versions/*)
+    try {
+        if (typeof PATH_USERDATA !== 'undefined' && PATH_USERDATA) {
+            const versionsRoot = path.join(path.dirname(PATH_USERDATA), 'versions');
+            if (fs.existsSync(versionsRoot)) {
+                const vDirs = fs.readdirSync(versionsRoot)
+                    .map(v => {
+                        const full = path.join(versionsRoot, v);
+                        try { return { full, mtime: fs.statSync(full).mtimeMs || 0 }; } catch (_) { return null; }
+                    })
+                    .filter(x => x && fs.existsSync(x.full))
+                    .sort((a, b) => b.mtime - a.mtime);
+                for (const { full: vDir } of vDirs) {
+                    dirs.push(
+                        path.join(vDir, subFolder),
+                        path.join(vDir, 'resources', subFolder),
+                        path.join(vDir, 'resources', 'app.asar.unpacked', subFolder),
+                        path.join(vDir, 'win-unpacked', 'resources', subFolder),
+                        path.join(vDir, 'win-unpacked', subFolder)
+                    );
+                }
+            }
+        }
+    } catch (_) { }
+
     return dirs.filter((d, i, self) => fs.existsSync(d) && self.indexOf(d) === i);
+}
+
+function findExistingAudioFilePath(fileName) {
+    if (!fileName) return null;
+    const dirs = [
+        ...getSearchDirectories(path.join('zvuky', 'zastavky')),
+        ...getSearchDirectories(path.join('zvuky', 'hlaseni')),
+        ...getSearchDirectories('zvuky'),
+        ...getSearchDirectories('sounds')
+    ];
+    for (const d of dirs) {
+        const p = path.join(d, fileName);
+        if (fs.existsSync(p)) return p;
+        if (!/\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(fileName)) {
+            const pw = path.join(d, fileName + '.wav');
+            if (fs.existsSync(pw)) return pw;
+        }
+    }
+    return null;
 }
 
 function loadGlobalStopCatalog() {
     if (_GLOBAL_STOP_CATALOG) return _GLOBAL_STOP_CATALOG;
     _GLOBAL_STOP_CATALOG = new Map();
     const dirs = getSearchDirectories('linky');
+    const collectedFiles = [];
     for (const dir of dirs) {
         try {
             const files = fs.readdirSync(dir).filter(f => f.endsWith('.txt'));
             for (const file of files) {
-                try {
-                    const content = fs.readFileSync(path.join(dir, file), 'utf8');
-                    for (const line of content.split('\n')) {
-                        if (!line.includes('=')) continue;
-                        const parts = line.split('=');
-                        const stopName = parts[0].trim();
-                        const right = parts[1].trim();
-                        const rParts = right.split('|');
-                        let rawAudio = rParts[0].trim().replace(/"/g, '');
-                        if (!rawAudio) continue;
-                        if (!/\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(rawAudio)) rawAudio += '.wav';
+                const isCustomTxt = /_custom\.txt$/i.test(file) || /^(comm|user)_/i.test(file);
+                collectedFiles.push({ dir, file, isOfficial: !isCustomTxt });
+            }
+        } catch (e) { }
+    }
+    // Oficiální originální linky (*_auto.txt apod.) vždy před uživatelskými (_custom.txt), aby je nerozbily
+    collectedFiles.sort((a, b) => (a.isOfficial === b.isOfficial ? 0 : (a.isOfficial ? -1 : 1)));
 
-                        const canon = canonicalizeStopName(stopName);
-                        if (!_GLOBAL_STOP_CATALOG.has(canon)) {
-                            _GLOBAL_STOP_CATALOG.set(canon, { audio: rawAudio, rawName: stopName, lineData: right });
-                        }
-                    }
-                } catch (e) { }
+    for (const { dir, file, isOfficial } of collectedFiles) {
+        try {
+            const content = fs.readFileSync(path.join(dir, file), 'utf8');
+            for (const line of content.split('\n')) {
+                if (!line.includes('=')) continue;
+                const parts = line.split('=');
+                const stopName = parts[0].trim();
+                const right = parts[1].trim();
+                const rParts = right.split('|');
+                let rawAudio = rParts[0].trim().replace(/"/g, '');
+                if (!rawAudio) continue;
+                if (!/\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(rawAudio)) rawAudio += '.wav';
+
+                const canon = canonicalizeStopName(stopName);
+                if (!canon) continue;
+                if (!_GLOBAL_STOP_CATALOG.has(canon)) {
+                    _GLOBAL_STOP_CATALOG.set(canon, []);
+                }
+                const bucket = _GLOBAL_STOP_CATALOG.get(canon);
+                if (!bucket.some(e => e.audio.toLowerCase() === rawAudio.toLowerCase())) {
+                    bucket.push({ audio: rawAudio, rawName: stopName, lineData: right, isOfficial });
+                }
             }
         } catch (e) { }
     }
     return _GLOBAL_STOP_CATALOG;
 }
 
+let _AUDIO_TOKEN_ENTRIES = null;
 function loadAudioFilesIndex() {
-    if (_AUDIO_FILES_INDEX) return _AUDIO_FILES_INDEX;
+    if (_AUDIO_FILES_INDEX && _AUDIO_TOKEN_ENTRIES) return _AUDIO_FILES_INDEX;
     _AUDIO_FILES_INDEX = new Map();
+    _AUDIO_TOKEN_ENTRIES = [];
+    const seenFiles = new Set();
     const dirs = [
         ...getSearchDirectories(path.join('zvuky', 'zastavky')),
         ...getSearchDirectories(path.join('zvuky', 'hlaseni')),
@@ -1055,10 +1116,46 @@ function loadAudioFilesIndex() {
                 if (!_AUDIO_FILES_INDEX.has(noSpace)) _AUDIO_FILES_INDEX.set(noSpace, file);
                 const baseLower = base.toLowerCase();
                 if (!_AUDIO_FILES_INDEX.has(baseLower)) _AUDIO_FILES_INDEX.set(baseLower, file);
+
+                if (!seenFiles.has(baseLower)) {
+                    seenFiles.add(baseLower);
+                    const rawParts = base.split(/[_\s]+/).filter(Boolean).map(p => canonicalizeStopName(p));
+                    const tokens = rawParts.join(' ').split(' ').filter(Boolean);
+                    if (tokens.length >= 2) {
+                        _AUDIO_TOKEN_ENTRIES.push({ file, tokens });
+                    }
+                }
             }
         } catch (e) { }
     }
     return _AUDIO_FILES_INDEX;
+}
+
+function findTokenPrefixAudio(testCanon) {
+    loadAudioFilesIndex();
+    if (!_AUDIO_TOKEN_ENTRIES || !_AUDIO_TOKEN_ENTRIES.length) return null;
+    const stopTokens = getStopTokens(testCanon);
+    if (stopTokens.length < 2) return null;
+    const SHORT_ALLOW = new Set(['st', 'kr', 'ot', 'cs', 'ul', 'cz']);
+    let best = null;
+    let bestScore = -1;
+    for (const entry of _AUDIO_TOKEN_ENTRIES) {
+        if (entry.tokens.length !== stopTokens.length) continue;
+        let ok = true;
+        let score = 0;
+        for (let i = 0; i < stopTokens.length; i++) {
+            const wt = entry.tokens[i];
+            const st = stopTokens[i];
+            if (wt.length < 3 && !SHORT_ALLOW.has(wt)) { ok = false; break; }
+            if (!st.startsWith(wt)) { ok = false; break; }
+            score += wt.length + (wt === st ? 5 : 0);
+        }
+        if (ok && score > bestScore) {
+            bestScore = score;
+            best = entry.file;
+        }
+    }
+    return best;
 }
 
 const STOP_KNOWN_ALIASES = {
@@ -1066,15 +1163,26 @@ const STOP_KNOWN_ALIASES = {
     'kotovice u rybnika': 'kotovice'
 };
 
-function resolveStopAudio(stopName, localStopMap = null) {
+function resolveStopAudio(stopName, localStopMap = null, options = {}) {
     if (!stopName) return null;
     const canon = canonicalizeStopName(stopName);
     if (!canon) return null;
+    const verifyExists = Boolean(options && options.verifyExists);
 
     const candidates = [canon];
     if (STOP_KNOWN_ALIASES[canon] && !candidates.includes(STOP_KNOWN_ALIASES[canon])) {
         candidates.push(STOP_KNOWN_ALIASES[canon]);
     }
+
+    const pickCatalogEntry = (entries) => {
+        if (!Array.isArray(entries) || !entries.length) return null;
+        if (verifyExists) {
+            const existing = entries.find(e => Boolean(findExistingAudioFilePath(e.audio)));
+            if (existing) return existing;
+            return null;
+        }
+        return entries[0];
+    };
 
     for (const testCanon of candidates) {
         // 1. Zkontrolovat v lokální mapě načteného .txt souboru linky
@@ -1083,26 +1191,31 @@ function resolveStopAudio(stopName, localStopMap = null) {
                 const val = localStopMap[testCanon];
                 const audio = val.split('|')[0].trim().replace(/"/g, '');
                 const finalAudio = /\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(audio) ? audio : audio + '.wav';
-                return { source: 'local_exact', audio: finalAudio, lineData: val };
+                if (!verifyExists || findExistingAudioFilePath(finalAudio)) {
+                    return { source: 'local_exact', audio: finalAudio, lineData: val };
+                }
             }
             for (const [k, v] of Object.entries(localStopMap)) {
                 if (matchCanonicalStops(testCanon, canonicalizeStopName(k))) {
                     const audio = v.split('|')[0].trim().replace(/"/g, '');
                     const finalAudio = /\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(audio) ? audio : audio + '.wav';
-                    return { source: 'local_canon', audio: finalAudio, lineData: v };
+                    if (!verifyExists || findExistingAudioFilePath(finalAudio)) {
+                        return { source: 'local_canon', audio: finalAudio, lineData: v };
+                    }
                 }
             }
         }
 
-        // 2. Prohledat globální katalog zastávek ze všech .txt souborů
+        // 2. Prohledat globální katalog zastávek ze všech .txt souborů (oficiální mají přednost)
         const catalog = loadGlobalStopCatalog();
         if (catalog.has(testCanon)) {
-            const entry = catalog.get(testCanon);
-            return { source: 'global_txt_exact', audio: entry.audio, lineData: entry.lineData };
+            const entry = pickCatalogEntry(catalog.get(testCanon));
+            if (entry) return { source: 'global_txt_exact', audio: entry.audio, lineData: entry.lineData };
         }
-        for (const [cKey, entry] of catalog.entries()) {
+        for (const [cKey, entries] of catalog.entries()) {
             if (matchCanonicalStops(testCanon, cKey)) {
-                return { source: 'global_txt_token', audio: entry.audio, lineData: entry.lineData };
+                const entry = pickCatalogEntry(entries);
+                if (entry) return { source: 'global_txt_token', audio: entry.audio, lineData: entry.lineData };
             }
         }
 
@@ -1114,6 +1227,10 @@ function resolveStopAudio(stopName, localStopMap = null) {
         const noSpace = testCanon.replace(/\s+/g, '');
         if (audioIdx.has(noSpace)) {
             return { source: 'direct_wav_nospace', audio: audioIdx.get(noSpace), lineData: "" };
+        }
+        const prefixWav = findTokenPrefixAudio(testCanon);
+        if (prefixWav) {
+            return { source: 'direct_wav_prefix', audio: prefixWav, lineData: "" };
         }
     }
 
@@ -3533,23 +3650,10 @@ ipcMain.handle('admin-save-official-export', async (event, payload) => {
 
 ipcMain.handle('auto-match-stops-audio', async (event, stops) => {
     if (!Array.isArray(stops)) return [];
-    const findAudioPath = (fileName) => {
-        if (!fileName) return null;
-        const dirs = [
-            ...getSearchDirectories(path.join('zvuky', 'zastavky')),
-            ...getSearchDirectories(path.join('zvuky', 'hlaseni')),
-            ...getSearchDirectories('zvuky')
-        ];
-        for (const d of dirs) {
-            const p = path.join(d, fileName);
-            if (fs.existsSync(p)) return p;
-            if (!fileName.toLowerCase().endsWith('.wav')) {
-                const pw = path.join(d, fileName + '.wav');
-                if (fs.existsSync(pw)) return pw;
-            }
-        }
-        return null;
-    };
+    // Obnovit indexy, aby se vždy zohlednily nově stažené verze hry i nové zvuky
+    _GLOBAL_STOP_CATALOG = null;
+    _AUDIO_FILES_INDEX = null;
+    _AUDIO_TOKEN_ENTRIES = null;
 
     const soundsDir = path.join(PATH_USERDATA, 'sounds');
     const zastavkyDir = path.join(PATH_USERDATA, 'zvuky', 'zastavky');
@@ -3558,9 +3662,9 @@ ipcMain.handle('auto-match-stops-audio', async (event, stops) => {
 
     return stops.map(s => {
         const name = typeof s === 'string' ? s : (s.n || s.name || '');
-        const res = resolveStopAudio(name);
+        const res = resolveStopAudio(name, null, { verifyExists: true });
         if (res && res.audio) {
-            const resolvedPath = findAudioPath(res.audio);
+            const resolvedPath = findExistingAudioFilePath(res.audio);
             if (resolvedPath) {
                 const baseAudio = path.basename(resolvedPath);
                 let finalPath = resolvedPath;

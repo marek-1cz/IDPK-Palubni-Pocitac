@@ -26,7 +26,7 @@ window.onerror = function(message, source, lineno, colno, error) {
 
     // --- ODESLÁNÍ FATÁLNÍ CHYBY NA DISCORD ---
     let dId = localStorage.getItem('discordId') || "Neznámý";
-    let nick = localStorage.getItem('discordNick') || "Neznámý";
+    let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
     fetchBlesk(`${API_BASE}/api/report_error`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -179,7 +179,7 @@ window.playClick = function() {
                 if (window._clickErrReported) return;
                 window._clickErrReported = true;
                 let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
-                let nick = localStorage.getItem('discordNick') || "Neznámý";
+                let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
                 fetchBlesk(`${API_BASE}/api/report_error`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -1536,15 +1536,22 @@ window.initAppFlow = async function(isServerOnline = true) {
     storedDiscordId = config.discord_id || localStorage.getItem('discordId') || "";
     let storedNick = config.discord_nick || localStorage.getItem('discordNick') || "Řidič";
     
-    if (!storedDiscordId) {
+    if (!storedDiscordId || !config.discord_nick) {
         try {
             const cachePath = path.join(userDataPath, 'cached_launcher_state.json');
             if (fs.existsSync(cachePath)) {
                 const cState = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-                if (cState.discord_id) storedDiscordId = cState.discord_id;
-                if (cState.discord_nick) storedNick = cState.discord_nick;
+                if (!storedDiscordId && cState.discord_id) storedDiscordId = cState.discord_id;
+                if (cState.discord_nick && (!config.discord_nick || storedNick === "Řidič")) storedNick = cState.discord_nick;
             }
         } catch(_) {}
+    }
+    if (storedDiscordId && storedDiscordId !== "OFFLINE-DRIVER") {
+        localStorage.setItem('discordId', storedDiscordId);
+    }
+    if (storedNick && storedNick !== "Řidič" && storedNick !== "Řidič (Offline)") {
+        window._resolvedDiscordNick = storedNick;
+        localStorage.setItem('discordNick', storedNick);
     }
 
     /* Přihlášení se vždy čte z config.json nebo offline cache bez VSC bypassu */
@@ -1648,6 +1655,10 @@ window.initAppFlow = async function(isServerOnline = true) {
                         return;
                     }
                     
+                    if (data.nick && String(data.nick).trim()) {
+                        window._resolvedDiscordNick = String(data.nick).trim();
+                        localStorage.setItem('discordNick', window._resolvedDiscordNick);
+                    }
                     if (data.roles) {
                         localStorage.setItem('userRoles', JSON.stringify(data.roles));
                     }
@@ -1888,6 +1899,10 @@ window.finalizeLogin = function() {
                 body: JSON.stringify({ discord_id: storedDiscordId, action: 'start', app_version: APP_VERSION }) 
             }).then(r => r.json()).then(data => {
                 
+                    if (data.nick && String(data.nick).trim()) {
+                        window._resolvedDiscordNick = String(data.nick).trim();
+                        localStorage.setItem('discordNick', window._resolvedDiscordNick);
+                    }
                     if (data.roles) {
                         localStorage.setItem('userRoles', JSON.stringify(data.roles));
                     }
@@ -3727,7 +3742,7 @@ window.announceStop = function(idx) {
         sequence.push(audioPath); 
     } else { 
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
-        let nick = localStorage.getItem('discordNick') || "Neznámý";
+        let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
         let errMsg = `U zastávky [${window.currentAnnouncingStopName}] chybí zápis zvuku v .txt souboru (nebo nebyl detekován)!`;
         debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
         
@@ -3767,7 +3782,7 @@ window.announceNextStop = function(idx) {
         sequence.push(audioPath); 
     } else {
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
-        let nick = localStorage.getItem('discordNick') || "Neznámý";
+        let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
         let errMsg = `U zastávky [${window.currentAnnouncingStopName}] chybí zápis zvuku v .txt souboru (nebo nebyl detekován)!`;
         debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
         
@@ -4589,7 +4604,7 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
     const reportDirectAudioError = (isCodecError) => {
         if (settled) return;
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
-        let nick = localStorage.getItem('discordNick') || "Neznámý";
+        let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
         const isSys = isSystemUiAudio(relativePath);
         const fileName = relativePath.split('/').pop();
         let stopName = window.currentAnnouncingStopName || "Neznámá zastávka";
