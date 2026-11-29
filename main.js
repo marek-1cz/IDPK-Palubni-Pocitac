@@ -2210,7 +2210,8 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                             linkospoj: targetLinkospoj,
                             destination: matchTrip.dest,
                             stops: matchTrip.stops,
-                            customSounds: resolvedCustomSounds
+                            customSounds: resolvedCustomSounds,
+                            isCustomRoute: true
                         };
                     }
 
@@ -2220,7 +2221,8 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         routeId: customRouteKey,
                         routeName: routeName,
                         stopMap: parseTextFileStopsToMap(textFileStops),
-                        customSounds: resolvedCustomSounds
+                        customSounds: resolvedCustomSounds,
+                        isCustomRoute: true
                     };
                 }
                 return { error: `Linka ${exactRouteId} nenalezena v GTFS` };
@@ -2233,8 +2235,16 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
         }
         const resolvedCustomSounds = mergeCustomGeneralSounds(jsonGeneralSounds, textGeneralSounds);
         registerCustomGeneralSounds(resolvedCustomSounds, routeId, jsonId, exactRouteId, linkaNum, cleanLineDisplay(linkaNum), rawRoutePart);
+        const isHybridCustomFlag = Boolean(
+            jsonId ||
+            textGeneralSounds ||
+            rawRoutePart.startsWith('user_') ||
+            rawRoutePart.startsWith('comm_') ||
+            rawRoutePart.includes('_custom') ||
+            (routeId && (String(routeId).startsWith('user_') || String(routeId).startsWith('comm_') || String(routeId).startsWith('custom_')))
+        );
 
-        if (!spojNum) return { isTemplate: true, lineNum: cleanLineDisplay(linkaNum), routeId: routeId, routeName: routeName, stopMap: parseTextFileStopsToMap(textFileStops), customSounds: resolvedCustomSounds };
+        if (!spojNum) return { isTemplate: true, lineNum: cleanLineDisplay(linkaNum), routeId: routeId, routeName: routeName, stopMap: parseTextFileStopsToMap(textFileStops), customSounds: resolvedCustomSounds, isCustomRoute: isHybridCustomFlag };
 
         let tripId = await findTripId(routeId, spojNum);
         if (!tripId) return { error: `Spoj ${spojNum} nenalezen` };
@@ -2243,7 +2253,7 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
         if (gtfsStops.length === 0) return { error: `Spoj ${spojNum} nemá data.` };
 
         let finalStops = mergeStops(gtfsStops, textFileStops);
-        return { success: true, line: linkaNum, routeId: routeId, linkospoj: targetLinkospoj, destination: await getHeadsign(tripId), stops: finalStops, customSounds: resolvedCustomSounds };
+        return { success: true, line: linkaNum, routeId: routeId, linkospoj: targetLinkospoj, destination: await getHeadsign(tripId), stops: finalStops, customSounds: resolvedCustomSounds, isCustomRoute: isHybridCustomFlag };
     } catch (e) { return { error: "Chyba: " + e.message }; }
 });
 

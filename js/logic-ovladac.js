@@ -175,6 +175,17 @@ window.playClick = function() {
             clickEl = document.createElement('audio');
             clickEl.id = 'sound-click';
             clickEl.src = "file:///" + path.join(getBasePath(), 'zvuky', 'Click.wav').replace(/\\/g, '/');
+            clickEl.onerror = () => {
+                if (window._clickErrReported) return;
+                window._clickErrReported = true;
+                let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
+                let nick = localStorage.getItem('discordNick') || "Neznámý";
+                fetchBlesk(`${API_BASE}/api/report_error`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ discord_id: dId, nick: nick, type: 'SYSTÉMOVÝ ZVUK', is_system_sound: true, message: 'Chybí nebo nejde načíst systémový zvuk Click.wav (zvuky/Click.wav).' })
+                }, 3000).catch(()=>{});
+            };
             document.body.appendChild(clickEl);
         }
         clickEl.currentTime = 0; 
@@ -2597,7 +2608,8 @@ window.autoStartRandomTrip = async function() {
         routeData.isSilentRoute = false;
         window.isSilentDatabaseActive = false;
         routeData.isCustom = isCustomRoute || isCustomOrComm(fileToLoad) || isCustomOrComm(inputValues.linkospoj);
-        routeData.isComm = routeData.isCustom;
+        routeData.isComm = Boolean((fileToLoad && String(fileToLoad).toLowerCase().includes('comm_')) || (inputValues.linkospoj && String(inputValues.linkospoj).toLowerCase().includes('comm_')));
+        routeData.isBuiltinOfficial = !routeData.isCustom && !routeData.isComm;
         routeData.loadedFile = fileToLoad;
         routeData.line = responseObj.lineNum; 
         routeData.routeId = responseObj.routeId; 
@@ -2676,6 +2688,11 @@ window.submitAction = function() {
                             } 
                             else if (response.isTemplate) {
                                 currentHybridTemplate = response; 
+                                if (currentHybridTemplate) {
+                                    currentHybridTemplate.loadedFile = fileToLoad;
+                                    currentHybridTemplate.isCustomRoute = Boolean(isCustomRoute || response.isCustomRoute);
+                                    currentHybridTemplate.isCommRoute = Boolean((fileToLoad && String(fileToLoad).toLowerCase().includes('comm_')) || (inputValues.linkospoj && String(inputValues.linkospoj).toLowerCase().includes('comm_')));
+                                }
                                 selectedIdpkRouteId = response.routeId; 
                                 inputValues.idpk = response.lineNum; 
                                 if (response.routeName) window.selectedIdpkRouteName = response.routeName;
@@ -2701,6 +2718,10 @@ window.submitAction = function() {
                                 routeData.isMuted = false; 
                                 routeData.isSilentRoute = false;
                                 window.isSilentDatabaseActive = false;
+                                routeData.isCustom = isCustomRoute || Boolean(response.isCustomRoute);
+                                routeData.isComm = Boolean((fileToLoad && String(fileToLoad).toLowerCase().includes('comm_')) || (inputValues.linkospoj && String(inputValues.linkospoj).toLowerCase().includes('comm_')));
+                                routeData.isBuiltinOfficial = !routeData.isCustom && !routeData.isComm;
+                                routeData.loadedFile = fileToLoad;
                                 routeData.line = response.line; 
                                 routeData.routeId = response.routeId; 
                                 routeData.linkospojCode = response.linkospoj; 
@@ -3457,6 +3478,10 @@ window.finalizeTripSelection = function(tripId, destination, tripNumber) {
             routeData.isMuted = false; 
             routeData.isSilentRoute = false;
             window.isSilentDatabaseActive = false;
+            routeData.isCustom = Boolean(currentHybridTemplate && currentHybridTemplate.isCustomRoute) || isCustomOrComm(currentHybridTemplate && currentHybridTemplate.loadedFile);
+            routeData.isComm = Boolean(currentHybridTemplate && currentHybridTemplate.isCommRoute);
+            routeData.isBuiltinOfficial = !routeData.isCustom && !routeData.isComm;
+            routeData.loadedFile = (currentHybridTemplate && currentHybridTemplate.loadedFile) || '';
             routeData.line = currentHybridTemplate.lineNum; 
             routeData.routeId = selectedIdpkRouteId || (currentHybridTemplate && currentHybridTemplate.routeId); 
             routeData.linkospojCode = tripNumber; 
@@ -3516,6 +3541,10 @@ window.startIdpkRide = function(tripId, destination, tripNumber) {
         const isSilent = isSilentMode || stops.isSilentRoute || (!hasAudio && isSilentMode);
         routeData.isMuted = isSilent; 
         routeData.isSilentRoute = isSilent;
+        routeData.isCustom = Boolean(resolvedCustomSounds);
+        routeData.isComm = false;
+        routeData.isBuiltinOfficial = !isSilent && !routeData.isCustom && !stops.isSilentRoute;
+        routeData.loadedFile = '';
         routeData.customSounds = isSilent ? null : resolvedCustomSounds;
         if (isSilent) {
             stops.forEach(s => { 
@@ -3706,7 +3735,10 @@ window.announceStop = function(idx) {
             fetchBlesk(`${API_BASE}/api/report_error`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg })
+                body: JSON.stringify({
+                    discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg,
+                    is_builtin_official: true, is_custom: false, is_comm: false, loaded_file: (routeData && routeData.loadedFile) || ''
+                })
             }, 3000).catch(()=>{});
         }
     } 
@@ -3743,7 +3775,10 @@ window.announceNextStop = function(idx) {
             fetchBlesk(`${API_BASE}/api/report_error`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg })
+                body: JSON.stringify({
+                    discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg,
+                    is_builtin_official: true, is_custom: false, is_comm: false, loaded_file: (routeData && routeData.loadedFile) || ''
+                })
             }, 3000).catch(()=>{});
         }
     }
@@ -4402,7 +4437,7 @@ function isOfficialBuiltinRoute(lineName) {
 
     // 1. Kontrola atributů routeData (pokud je aktivní)
     if (typeof routeData !== 'undefined' && routeData) {
-        if (routeData.isCustom || routeData.isComm || routeData.isFictional || 
+        if (routeData.isBuiltinOfficial === false || routeData.isCustom || routeData.isComm || routeData.isFictional || 
             routeData.source === 'gtfs' || routeData.source === 'ai' || routeData.source === 'manual' || 
             routeData.source === 'comm' || routeData.isSilentRoute) {
             return false;
@@ -4431,6 +4466,19 @@ function isOfficialBuiltinRoute(lineName) {
     }
 
     return true;
+}
+
+function isSystemUiAudio(relativePath) {
+    const low = String(relativePath || '').replace(/\\/g, '/').toLowerCase().trim();
+    if (!low) return false;
+    const cs = (typeof routeData !== 'undefined' && routeData && routeData.customSounds) || null;
+    if (cs) {
+        const customVals = [cs.next, cs.req, cs.terminus].map(x => String(x || '').toLowerCase().trim()).filter(Boolean);
+        if (customVals.some(cv => low === cv || low.endsWith('/' + cv))) {
+            return false;
+        }
+    }
+    return low.startsWith('zvuky/hlaseni/') || low.endsWith('/click.wav') || low === 'click.wav' || low.endsWith('/zastavime.wav') || low.endsWith('/gong.wav');
 }
 
 function resolveAudioFilePath(relPath) {
@@ -4538,45 +4586,46 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
     
     audioPlayer.onended = () => finishItem(); 
     
-    audioPlayer.onerror = () => { 
+    const reportDirectAudioError = (isCodecError) => {
         if (settled) return;
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
         let nick = localStorage.getItem('discordNick') || "Neznámý";
-        
+        const isSys = isSystemUiAudio(relativePath);
+        const fileName = relativePath.split('/').pop();
         let stopName = window.currentAnnouncingStopName || "Neznámá zastávka";
-        let errMsg = `U zastávky [${stopName}] chybí fyzický zvukový soubor ve složce zvuky/zastavky: ${relativePath.split('/').pop()}`;
-        
+        let errMsg = isSys
+            ? (isCodecError
+                ? `Nelze přehrát systémový zvuk (${relativePath}): chybný formát/kodek`
+                : `Chybí fyzický systémový zvukový soubor: ${relativePath}`)
+            : (isCodecError
+                ? `Nelze přehrát zvuk (chybný formát/kodek) pro zastávku [${stopName}]: ${fileName}`
+                : `U zastávky [${stopName}] chybí fyzický zvukový soubor ve složce zvuky/zastavky: ${fileName}`);
+
         debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
-        
-        if (isOfficialBuiltinRoute(routeData && routeData.line)) {
+
+        if (isSys || isOfficialBuiltinRoute(routeData && routeData.line)) {
             fetchBlesk(`${API_BASE}/api/report_error`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg })
+                body: JSON.stringify({
+                    discord_id: dId,
+                    nick: nick,
+                    type: isSys ? 'SYSTÉMOVÝ ZVUK' : `CHYBA - LINKA ${routeData.line}`,
+                    message: errMsg,
+                    is_system_sound: isSys,
+                    is_builtin_official: !isSys,
+                    is_custom: Boolean(routeData && routeData.isCustom),
+                    is_comm: Boolean(routeData && routeData.isComm),
+                    loaded_file: (routeData && routeData.loadedFile) || ''
+                })
             }, 3000).catch(()=>{});
         }
         finishItem();
-    }; 
-    
-    audioPlayer.play().catch(() => { 
-        if (settled) return;
-        let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
-        let nick = localStorage.getItem('discordNick') || "Neznámý";
-        
-        let stopName = window.currentAnnouncingStopName || "Neznámá zastávka";
-        let errMsg = `Nelze přehrát zvuk (chybný formát/kodek) pro zastávku [${stopName}]: ${relativePath.split('/').pop()}`;
-        
-        debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
-        
-        if (isOfficialBuiltinRoute(routeData && routeData.line)) {
-            fetchBlesk(`${API_BASE}/api/report_error`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ discord_id: dId, nick: nick, type: `CHYBA - LINKA ${routeData.line}`, message: errMsg })
-            }, 3000).catch(()=>{});
-        }
-        finishItem();
-    }); 
+    };
+
+    audioPlayer.onerror = () => reportDirectAudioError(false);
+
+    audioPlayer.play().catch(() => reportDirectAudioError(true)); 
 };
 
 window.updateAudioStatusIndicator = function() {
