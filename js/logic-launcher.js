@@ -1835,10 +1835,20 @@ async function loadAvailableVersions() {
     }
 
     let finalVersions = [];
+    const seenVerKeys = new Set();
     dbVersions.forEach(v => {
+        if (!v || typeof v !== 'object') return;
+        const cleanDb = String(v.db_version || v.version_name || '').trim();
+        const cleanName = String(v.version_name || v.db_version || '').trim();
+        if (!cleanDb || cleanDb.toLowerCase() === 'null' || cleanDb.toLowerCase() === 'undefined') return;
+        v.db_version = cleanDb;
+        v.version_name = (cleanName && cleanName.toLowerCase() !== 'null' && cleanName.toLowerCase() !== 'undefined') ? cleanName : cleanDb;
         // Pokud je viditelná, nebo pokud není viditelná, ale chceme ji do seznamu jako nedostupnou?
         // show_in_launcher false = úplně skrýt z roletky (aby se to chovalo čistě)
         if (v.show_in_launcher === false || v.show_in_launcher === "false") return;
+        const vKey = cleanDb.toLowerCase();
+        if (seenVerKeys.has(vKey)) return;
+        seenVerKeys.add(vKey);
         finalVersions.push(v);
     });
 
@@ -1886,14 +1896,15 @@ versionSelect.addEventListener('change', () => {
 });
 
 function getVersionFolder(versionName) {
-    const { app } = require('electron').remote || require('electron');
-    // Using a fallback if remote isn't working easily in contextIsolation: false
+    if (!versionName || typeof versionName !== 'string') return null;
+    const clean = versionName.trim();
+    if (!clean || clean.toLowerCase() === 'null' || clean.toLowerCase() === 'undefined') return null;
     const userData = process.env.APPDATA ? path.join(process.env.APPDATA, 'idpk-palubni-pocitac') : os.homedir();
-    return path.join(userData, 'versions', versionName);
+    return path.join(userData, 'versions', clean);
 }
 
 function findExeInFolder(folder) {
-    if (!folder || !fs.existsSync(folder)) return null;
+    if (!folder || typeof folder !== 'string' || !fs.existsSync(folder)) return null;
     let files = [];
     try { files = fs.readdirSync(folder); } catch (_) { }
     let exeFile = files.find(f => f.endsWith('.exe') && !f.toLowerCase().includes('uninstall'));
@@ -1909,6 +1920,7 @@ function findExeInFolder(folder) {
 }
 
 function getLocalBuildInfo(folder) {
+    if (!folder || typeof folder !== 'string') return null;
     try {
         const buildFile = path.join(folder, 'build_info.json');
         if (fs.existsSync(buildFile)) {
@@ -1938,9 +1950,9 @@ function checkLocalVersion(versionName) {
     const exePath = findExeInFolder(folder);
     const hasLocalCopy = Boolean(exePath);
 
-    if (hasLocalCopy) {
+    if (hasLocalCopy && selectedVersion.db_version) {
         // Zabezpečení
-        const versionFolder = path.join(process.env.APPDATA || os.homedir(), 'idpk-palubni-pocitac', 'versions', selectedVersion.db_version, 'win-unpacked');
+        const versionFolder = path.join(folder, 'win-unpacked');
         const isBlocked = (!selectedVersion.has_access || !selectedVersion.can_launch);
         secureExecutable(versionFolder, isBlocked);
 
@@ -4276,6 +4288,14 @@ document.addEventListener('lc:download', async (e) => {
         return;
     }
     const folder = getVersionFolder(v.db_version);
+    if (!folder) {
+        if (window.LC) {
+            window.LC.showDownload(false);
+            window.LC.showError('Chyba verze', 'Vybraná verze nemá platné označení.');
+            window.LC.setLaunchState('error');
+        }
+        return;
+    }
     const isInstalled = Boolean(findExeInFolder(folder));
     if (isInstalled && hasVersionPatchUpdate(v, folder) && v.patch_url && v.patch_url.trim()) {
         await downloadAndApplyPatch(v.db_version, folder, v.patch_url.trim(), v.current_build || v.db_version);
