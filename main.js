@@ -806,38 +806,47 @@ ipcMain.handle('get-link-files', async () => {
                     } catch (_) { }
                 }
 
-                // Pokud stále chybí, přečíst první a poslední zastávku z .txt souboru
-                if (!dest) {
-                    try {
-                        const content = fs.readFileSync(path.join(dir, f), 'utf8');
-                        const lines = content.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                        let firstStop = '';
-                        let lastStop = '';
-                        let inStops = false;
-                        for (const line of lines) {
-                            if (/^(směr|smer|trasa|název|nazev):/i.test(line)) {
-                                dest = line.replace(/^(směr|smer|trasa|název|nazev):/i, '').trim();
-                                break;
-                            }
-                            if (line.toLowerCase().startsWith('spoje:')) {
-                                inStops = false;
-                                continue;
-                            }
-                            if (line.toLowerCase().startsWith('zastávky:') || line.toLowerCase().startsWith('zastavky:')) {
-                                inStops = true;
-                                continue;
-                            }
-                            if (inStops && line.includes('=')) {
-                                const stopName = line.split('=')[0].trim();
-                                if (!firstStop) firstStop = stopName;
-                                lastStop = stopName;
-                            }
+                let sourceTag = '';
+                const lowName = name.toLowerCase();
+                if (lowName.startsWith('comm_')) sourceTag = 'KOMUNITA';
+                else if (lowName.includes('_custom') || lowName.startsWith('user_')) sourceTag = 'VLASTNÍ';
+                try {
+                    const content = fs.readFileSync(path.join(dir, f), 'utf8');
+                    const lines = content.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                    let firstStop = '';
+                    let lastStop = '';
+                    let inStops = false;
+                    for (const line of lines) {
+                        if (/^Zdroj:/i.test(line)) {
+                            const srcVal = line.replace(/^Zdroj:/i, '').trim().toUpperCase();
+                            if (srcVal.includes('KOMUNIT')) sourceTag = 'KOMUNITA';
+                            else if (srcVal.includes('VLASTN')) sourceTag = 'VLASTNÍ';
+                        } else if (/^(Linka|Linkospoj):/i.test(line)) {
+                            const lv = line.replace(/^(Linka|Linkospoj):/i, '').trim().toLowerCase();
+                            if (lv.startsWith('comm_') && !sourceTag) sourceTag = 'KOMUNITA';
+                            else if (lv.startsWith('user_') && !sourceTag) sourceTag = 'VLASTNÍ';
                         }
-                        if (!dest && firstStop) {
-                            dest = (lastStop && lastStop !== firstStop) ? `${firstStop} – ${lastStop}` : firstStop;
+                        if (!dest && /^(směr|smer|trasa|název|nazev):/i.test(line)) {
+                            dest = line.replace(/^(směr|smer|trasa|název|nazev):/i, '').trim();
                         }
-                    } catch (_) { }
-                }
+                        if (line.toLowerCase().startsWith('spoje:')) {
+                            inStops = false;
+                            continue;
+                        }
+                        if (line.toLowerCase().startsWith('zastávky:') || line.toLowerCase().startsWith('zastavky:')) {
+                            inStops = true;
+                            continue;
+                        }
+                        if (!dest && inStops && line.includes('=')) {
+                            const stopName = line.split('=')[0].trim();
+                            if (!firstStop) firstStop = stopName;
+                            lastStop = stopName;
+                        }
+                    }
+                    if (!dest && firstStop) {
+                        dest = (lastStop && lastStop !== firstStop) ? `${firstStop} – ${lastStop}` : firstStop;
+                    }
+                } catch (_) { }
 
                 // Bezpečnostní pojistka: název nikdy nesmí zůstat prázdný
                 if (!dest) {
@@ -845,7 +854,7 @@ ipcMain.handle('get-link-files', async () => {
                     dest = `Linka ${cleanBadge || routeNum || 'IDPK'}`;
                 }
 
-                files.add(name + ' | ' + dest);
+                files.add(sourceTag ? `${name} | ${dest} | ${sourceTag}` : `${name} | ${dest}`);
             });
         }
         processDir(path.join(PATH_USERDATA, 'linky'));

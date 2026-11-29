@@ -3245,7 +3245,8 @@ function syncRouteFileToLinky(line) {
         if (!fs.existsSync(linkyDir)) fs.mkdirSync(linkyDir, { recursive: true });
 
         const safeNum = String(line.num).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-        const filename = `${safeNum}_custom.txt`;
+        const isCommLine = (line.source === 'comm' || String(line.id || '').startsWith('comm_'));
+        const filename = isCommLine ? `comm_${safeNum}_custom.txt` : `${safeNum}_custom.txt`;
         const filePath = path.join(linkyDir, filename);
 
         let targetLineKey = '';
@@ -3254,7 +3255,7 @@ function syncRouteFileToLinky(line) {
         } else {
             targetLineKey = line.id || line.num;
         }
-        let txt = `GTFS-DATA\nLinka: ${targetLineKey}\n`;
+        let txt = `GTFS-DATA\nLinka: ${targetLineKey}\nZdroj: ${isCommLine ? 'KOMUNITA' : 'VLASTNÍ'}\n`;
         const lastStop = line.dest || (line.stops && line.stops.length ? (line.stops[line.stops.length - 1].n || line.stops[line.stops.length - 1].name) : '');
         txt += `Směr: ${lastStop}\n`;
 
@@ -3365,16 +3366,21 @@ function reconcileLinesWithGameApplication(lines) {
             }
         }
 
-        const allowedSafeNums = new Set();
+        const allowedLocalNums = new Set();
+        const allowedCommNums = new Set();
         const allowedIds = new Set();
         lines.forEach(l => {
             if (!l) return;
             const safeNum = String(l.num || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-            if (safeNum) allowedSafeNums.add(safeNum);
+            const isCommLine = (l.source === 'comm' || String(l.id || '').startsWith('comm_'));
+            if (safeNum) {
+                if (isCommLine) allowedCommNums.add(safeNum);
+                else allowedLocalNums.add(safeNum);
+            }
             if (l.id) allowedIds.add(String(l.id));
         });
 
-        // 1. Projít složky linky a odstranit osiřelé *_custom.txt
+        // 1. Projít složky linky a odstranit osiřelé *_custom.txt / comm_*_custom.txt
         const linkDirs = [
             path.join(centralUserDataPath, 'linky')
         ];
@@ -3397,9 +3403,12 @@ function reconcileLinesWithGameApplication(lines) {
             try {
                 const files = fs.readdirSync(dir);
                 files.forEach(f => {
-                    if (f.toLowerCase().endsWith('_custom.txt')) {
-                        const nameNoCustom = f.replace(/_custom\.txt$/i, '');
-                        if (!allowedSafeNums.has(nameNoCustom)) {
+                    const low = f.toLowerCase();
+                    if (low.endsWith('_custom.txt')) {
+                        const isCommFile = low.startsWith('comm_');
+                        const nameNoCustom = f.replace(/^comm_/i, '').replace(/_custom\.txt$/i, '');
+                        const isAllowed = isCommFile ? allowedCommNums.has(nameNoCustom) : allowedLocalNums.has(nameNoCustom);
+                        if (!isAllowed) {
                             try {
                                 fs.unlinkSync(path.join(dir, f));
                                 console.log(`[Reconcile] Odstraněna osiřelá linka ze hry: ${path.join(dir, f)}`);
@@ -3918,8 +3927,10 @@ async function loadCommunityEditorLines(preloadedLocalLines) {
                     full_name: autoJrName,
                     from: firstStop,
                     dest: dest,
+                    desc: String(r.description || '').trim(),
                     version: r.version || 'V1',
                     author: r.author_name || 'Komunita',
+                    isOwnAuthor: isOwnAuthor,
                     dl: r.download_count || 0,
                     size: r.file_size || '35 kB',
                     type: r.route_type === 'custom' ? 'fiktivni' : (r.route_type || 'realna'),
@@ -4610,9 +4621,11 @@ document.addEventListener('lc:line-delete', async (e) => {
                 } catch (_) { }
             }
 
-            // B. Smazat soubory z centralUserDataPath/linky
-            if (fs.existsSync(linkyDir)) {
+            // B. Smazat soubory z centralUserDataPath/linky (jen pokud neexistuje jiná lokální verze téže linky)
+            const remainingSameNum = Boolean(window.LC && window.LC.S && Array.isArray(window.LC.S.lines) && safeNum && window.LC.S.lines.some(x => x && !allIds.has(String(x.id)) && String(x.num || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_') === safeNum && (Boolean(x.source === 'comm' || String(x.id || '').startsWith('comm_')) === String(id || '').startsWith('comm_'))));
+            if (fs.existsSync(linkyDir) && (!remainingSameNum || detail.deleteAll)) {
                 try {
+                    const isDeletingComm = String(id || '').startsWith('comm_');
                     const txtFiles = fs.readdirSync(linkyDir);
                     txtFiles.forEach(tf => {
                         let shouldDel = false;
@@ -4620,7 +4633,11 @@ document.addEventListener('lc:line-delete', async (e) => {
                             if (tf.includes(targetId)) shouldDel = true;
                         });
                         if (safeNum) {
-                            if (tf === `${safeNum}_custom.txt` || tf === `${safeNum}.txt` || tf.startsWith(`${safeNum}_custom`)) {
+                            if (detail.deleteAll && (tf === `${safeNum}_custom.txt` || tf === `comm_${safeNum}_custom.txt` || tf === `${safeNum}.txt`)) {
+                                shouldDel = true;
+                            } else if (isDeletingComm && tf === `comm_${safeNum}_custom.txt`) {
+                                shouldDel = true;
+                            } else if (!isDeletingComm && tf === `${safeNum}_custom.txt`) {
                                 shouldDel = true;
                             }
                         }
@@ -4643,12 +4660,15 @@ document.addEventListener('lc:line-delete', async (e) => {
                         vLinkyDirs.forEach(dir => {
                             if (fs.existsSync(dir)) {
                                 try {
+                                    const isDeletingComm = String(id || '').startsWith('comm_');
                                     const vFiles = fs.readdirSync(dir);
                                     vFiles.forEach(vf => {
                                         let shouldDel = false;
                                         allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
-                                        if (safeNum && (vf === `${safeNum}_custom.txt` || vf === `${safeNum}.txt` || vf.startsWith(`${safeNum}_custom`))) {
-                                            shouldDel = true;
+                                        if (safeNum && (!remainingSameNum || detail.deleteAll)) {
+                                            if (detail.deleteAll && (vf === `${safeNum}_custom.txt` || vf === `comm_${safeNum}_custom.txt` || vf === `${safeNum}.txt`)) shouldDel = true;
+                                            else if (isDeletingComm && vf === `comm_${safeNum}_custom.txt`) shouldDel = true;
+                                            else if (!isDeletingComm && vf === `${safeNum}_custom.txt`) shouldDel = true;
                                         }
                                         if (shouldDel) {
                                             try { fs.unlinkSync(path.join(dir, vf)); } catch (_) { }
@@ -4666,7 +4686,7 @@ document.addEventListener('lc:line-delete', async (e) => {
                                     vFiles.forEach(vf => {
                                         let shouldDel = false;
                                         allIds.forEach(targetId => { if (vf.includes(targetId)) shouldDel = true; });
-                                        if (safeNum && (vf === `${safeNum}.json` || vf.startsWith(`user_${safeNum}_`) || vf.startsWith(`comm_${safeNum}`))) {
+                                        if (safeNum && detail.deleteAll && (vf === `${safeNum}.json` || vf.startsWith(`user_${safeNum}_`) || vf.startsWith(`comm_${safeNum}`))) {
                                             shouldDel = true;
                                         }
                                         if (shouldDel) {
@@ -4690,9 +4710,17 @@ document.addEventListener('lc:line-delete', async (e) => {
             devDirs.forEach(d => {
                 if (fs.existsSync(d)) {
                     try {
+                        const isDeletingComm = String(id || '').startsWith('comm_');
                         const dFiles = fs.readdirSync(d);
                         dFiles.forEach(df => {
-                            if (safeNum && (df === `${safeNum}_custom.txt` || df === `${safeNum}.json`)) {
+                            let shouldDel = false;
+                            allIds.forEach(targetId => { if (df.includes(targetId)) shouldDel = true; });
+                            if (safeNum && (!remainingSameNum || detail.deleteAll)) {
+                                if (detail.deleteAll && (df === `${safeNum}_custom.txt` || df === `comm_${safeNum}_custom.txt` || df === `${safeNum}.json`)) shouldDel = true;
+                                else if (isDeletingComm && df === `comm_${safeNum}_custom.txt`) shouldDel = true;
+                                else if (!isDeletingComm && df === `${safeNum}_custom.txt`) shouldDel = true;
+                            }
+                            if (shouldDel) {
                                 try { fs.unlinkSync(path.join(d, df)); } catch (_) { }
                             }
                         });
@@ -4936,6 +4964,7 @@ document.addEventListener('lc:line-publish', async (e) => {
         if (respData.success) {
             line.status = 'pending';
             line.tags = finalTags;
+            line.desc = desc || line.desc || '';
             if (respData.route_id) line.commId = String(respData.route_id);
             const customDataPath = path.join(centralUserDataPath, 'data');
             fs.writeFileSync(path.join(customDataPath, `${line.id}.json`), JSON.stringify(line, null, 2), 'utf8');

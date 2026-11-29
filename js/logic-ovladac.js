@@ -2874,15 +2874,19 @@ window.renderLinkList = function() {
     filteredFiles.forEach((file, index) => { 
         let isSelected = (index === selectedListIndex) ? "selected" : "";
         let parts = file.split('|');
-        let cleanName = parts[0].trim().replace(/_auto-BETA/i, '').replace(/_auto/i, '').replace(/-BETA/i, '').replace(/_custom/i, '');
+        let rawLeft = parts[0].trim();
+        let srcMeta = parts[2] ? parts[2].trim().toUpperCase() : '';
+        let isComm = srcMeta === 'KOMUNITA' || rawLeft.toLowerCase().startsWith('comm_') || rawLeft.toLowerCase().includes('komunit');
+        let isOwn = !isComm && (srcMeta === 'VLASTNÍ' || srcMeta === 'VLASTNI' || rawLeft.toLowerCase().includes('_custom') || rawLeft.toLowerCase().startsWith('user_'));
+        let cleanName = rawLeft.replace(/_auto-BETA/i, '').replace(/_auto/i, '').replace(/-BETA/i, '').replace(/_custom/i, '').replace(/^comm_/i, '');
         let isBeta = file.toUpperCase().includes('BETA');
-        let isComm = file.toLowerCase().includes('_custom') || file.toLowerCase().includes('comm_') || parts[0].toLowerCase().includes('komunit');
         let routeName = parts[1] ? parts[1].trim() : "";
         
         html += `<div class="link-suggestion-item ${isSelected}" onclick="window.selectListItem(${index})">`;
-        html += `<span class="lsi-badge${isComm ? ' comm' : (isBeta ? ' beta' : '')}">${cleanName.toUpperCase()}</span>`;
-        if(routeName) html += `<span class="lsi-name">${routeName}${isComm ? ' [KOMUNITA]' : (isBeta ? ' BETA' : '')}</span>`;
-        else if (isComm) html += `<span class="lsi-name">[VLASTNÍ / KOMUNITA]</span>`;
+        html += `<span class="lsi-badge${isComm ? ' comm' : (isOwn ? ' own' : (isBeta ? ' beta' : ''))}">${cleanName.toUpperCase()}</span>`;
+        if(routeName) html += `<span class="lsi-name">${routeName}${isComm ? ' [KOMUNITNÍ]' : (isOwn ? ' [VLASTNÍ]' : (isBeta ? ' BETA' : ''))}</span>`;
+        else if (isComm) html += `<span class="lsi-name">[KOMUNITNÍ LINKA]</span>`;
+        else if (isOwn) html += `<span class="lsi-name">[VLASTNÍ LINKA]</span>`;
         else html += `<span class="lsi-name">Linka ${cleanName.toUpperCase()}</span>`;
         html += `</div>`;
     }); 
@@ -4910,9 +4914,16 @@ window.renderSmartLinkList = function(query, mode = 'LINKOSPOJ') {
     }
 
     const normalize = s => (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-    const isCustomOrComm = (raw) => {
+    const isCommunityLine = (raw) => {
         const s = (raw || '').toLowerCase();
-        return s.includes('_custom') || s.startsWith('comm_') || s.includes('komunit');
+        const third = (s.split('|')[2] || '').trim();
+        return s.startsWith('comm_') || third.includes('komunit');
+    };
+    const isOwnLine = (raw) => {
+        if (isCommunityLine(raw)) return false;
+        const s = (raw || '').toLowerCase();
+        const third = (s.split('|')[2] || '').trim();
+        return s.includes('_custom') || s.startsWith('user_') || third.includes('vlastn');
     };
     
     const stripAutoTags = s => (s || '').replace(/_auto-beta/i, '').replace(/_auto/i, '').replace(/-beta/i, '').trim();
@@ -4937,11 +4948,12 @@ window.renderSmartLinkList = function(query, mode = 'LINKOSPOJ') {
     const renderItem = (key) => {
         const orig = origByKey.get(key) || key;
         const isBeta = orig.toUpperCase().includes('BETA');
-        const isComm = isCustomOrComm(orig);
+        const isComm = isCommunityLine(orig);
+        const isOwn = isOwnLine(orig);
         let routeName = orig.includes('|') ? orig.split('|')[1].trim() : '';
         let cleanBadge = stripAutoTags(orig).split('|')[0].replace(/_custom/i, '').replace(/^comm_/i, '').trim().toUpperCase();
         if (!routeName) {
-            routeName = isComm ? 'Komunitní linka' : `Linka ${cleanBadge}`;
+            routeName = isComm ? 'Komunitní linka' : (isOwn ? 'Vlastní úprava linky' : `Linka ${cleanBadge}`);
         }
         routeName = routeName.charAt(0).toUpperCase() + routeName.slice(1);
         
@@ -4954,26 +4966,34 @@ window.renderSmartLinkList = function(query, mode = 'LINKOSPOJ') {
             displayRouteName = routeName.replace(regex, m => `<span class="lsi-match">${m}</span>`);
         }
         
-        const commBadge = isComm ? '<span style="background:#f59e0b; color:#000; font-size:10px; font-weight:bold; padding:2px 6px; border-radius:4px; margin-left:6px; vertical-align:middle;">KOMUNITNÍ</span>' : '';
+        const tagBadge = isComm
+            ? '<span style="background:#f59e0b; color:#000; font-size:10px; font-weight:bold; padding:2px 6px; border-radius:4px; margin-left:6px; vertical-align:middle;">KOMUNITNÍ</span>'
+            : (isOwn ? '<span style="background:#10b981; color:#042f2e; font-size:10px; font-weight:bold; padding:2px 6px; border-radius:4px; margin-left:6px; vertical-align:middle;">VLASTNÍ</span>' : '');
 
         return `
         <div class="link-suggestion-item" onclick='window.selectSmartLink(${JSON.stringify(orig).replace(/'/g, "&apos;")}, "${mode}")'>
-            <span class="lsi-badge${isBeta ? ' beta' : ''}">${displayBadge}</span>
-            <span class="lsi-name">${displayRouteName}${commBadge}${isBeta ? ' BETA' : ''}</span>
+            <span class="lsi-badge${isComm ? ' comm' : (isOwn ? ' own' : (isBeta ? ' beta' : ''))}">${displayBadge}</span>
+            <span class="lsi-name">${displayRouteName}${tagBadge}${isBeta ? ' BETA' : ''}</span>
         </div>`;
     };
 
-    const commMatches = matches.filter(key => isCustomOrComm(origByKey.get(key) || key));
-    const officialMatches = matches.filter(key => !commMatches.includes(key));
+    const ownMatches = matches.filter(key => isOwnLine(origByKey.get(key) || key));
+    const commMatches = matches.filter(key => isCommunityLine(origByKey.get(key) || key));
+    const officialMatches = matches.filter(key => !ownMatches.includes(key) && !commMatches.includes(key));
 
     let html = '';
+    if (ownMatches.length > 0) {
+        html += `<div class="link-select-section-title" style="color:#34d399; border-color:rgba(16,185,129,0.5);">🛠️ MOJE VLASTNÍ LINKY (${ownMatches.length})</div>`;
+        html += ownMatches.slice(0, 30).map(renderItem).join('');
+    }
+
     if (commMatches.length > 0) {
-        html += `<div class="link-select-section-title" style="color:var(--idpk-yellow); border-color:var(--idpk-yellow);">⭐ KOMUNITNÍ / MOJE LINKY (${commMatches.length})</div>`;
+        html += `<div class="link-select-section-title" style="color:var(--idpk-yellow); border-color:var(--idpk-yellow); margin-top:${ownMatches.length > 0 ? '12px' : '0'};">🌐 KOMUNITNÍ LINKY (${commMatches.length})</div>`;
         html += commMatches.slice(0, 30).map(renderItem).join('');
     }
 
     if (officialMatches.length > 0) {
-        html += `<div class="link-select-section-title" style="margin-top:${commMatches.length > 0 ? '12px' : '0'};">OFICIÁLNÍ LINKY (${officialMatches.length})</div>`;
+        html += `<div class="link-select-section-title" style="margin-top:${(ownMatches.length > 0 || commMatches.length > 0) ? '12px' : '0'};">🚌 OFICIÁLNÍ LINKY (${officialMatches.length})</div>`;
         html += officialMatches.slice(0, 50).map(renderItem).join('');
     }
 
