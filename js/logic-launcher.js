@@ -372,6 +372,15 @@ function _applyVerifiedUserToUI(cfg, data) {
     if (data.nick && String(data.nick).trim() && data.nick !== 'None' && data.nick !== 'čeká na odpověd') {
         cfg.discord_nick = String(data.nick).trim();
     }
+    if (data.app_id) {
+        cfg.app_id = data.app_id;
+    }
+    if (data.email && !cfg.email) {
+        cfg.email = data.email;
+    }
+    if (data.discord_id && (!cfg.discord_id || String(cfg.discord_id).startsWith('email-'))) {
+        cfg.discord_id = data.discord_id;
+    }
     if (data.avatar_url) {
         currentUserAvatarUrl = data.avatar_url;
         cfg.avatar_url = data.avatar_url;
