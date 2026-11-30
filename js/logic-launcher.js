@@ -4807,6 +4807,7 @@ document.addEventListener('lc:line-delete-batch', async (e) => {
 
         reconcileLinesWithGameApplication();
         try { if (typeof ipcRenderer !== 'undefined' && ipcRenderer.send) ipcRenderer.send('notify-routes-updated'); } catch (_) { }
+        if (window.LC && window.LC.log) window.LC.log('ok', 'Linky', `Dávkové mazání linky ${detail.num || ''}`, `Lokálních: ${localActions.length}, komunitních: ${commActions.length}`);
         if (anySoundRemoved) {
             setTimeout(() => {
                 try { document.dispatchEvent(new CustomEvent('lc:storage-clean-orphans')); } catch (_) { }
@@ -5090,6 +5091,7 @@ document.addEventListener('lc:line-publish', async (e) => {
                     if (window.LC.renderAdmin) window.LC.renderAdmin();
                 }
                 window.LC.renderMine(line.id);
+                if (window.LC.log) window.LC.log('ok', 'Linky', `Linka ${line.num} (${line.version || 'V1'}) nahrána na server`, `ID #${respData.route_id || '?'}`);
                 window.LC.toast('ok', 'Linka odeslána ke schválení', 'Linka byla odeslána správcům ke kontrole. Po schválení v dashboardu nebo launcheru se objeví v komunitních linkách.');
                 loadPendingAdminQueue().then(queue => {
                     if (Array.isArray(queue) && queue.length > 0) {
@@ -5159,6 +5161,7 @@ document.addEventListener('lc:line-decision', async (e) => {
                 const statusTitle = ok
                     ? (data.replaced_existing ? `Verze ${data.version || 'V1'} aktualizována` : `Linka schválena (${data.version || 'V1'})`)
                     : 'Linka zamítnuta';
+                if (window.LC.log) window.LC.log(ok ? 'ok' : 'warn', 'Linky', `${statusTitle}: ${num || resolvedRouteId}`, `Verze: ${data.version || version || 'V1'}`);
                 window.LC.toast('ok', statusTitle, 'Rozhodnutí bylo uloženo a uživatel byl informován.');
                 const [allAdmin, commLines] = await Promise.all([loadPendingAdminQueue(), loadCommunityEditorLines()]);
                 if (typeof syncLocalLinesWithDatabase === 'function') {
@@ -5546,6 +5549,23 @@ document.addEventListener('lc:community-download', async (e) => {
         if (window.LC.renderMine) window.LC.renderMine();
         window.LC.toast('ok', `Linka ${commItem.num} stažena`, 'Linka je uložena v Moje linky a připravena ke hraní ve hře.');
     }
+});
+
+document.addEventListener('lc:launcher-log', (e) => {
+    try {
+        const d = e.detail || {};
+        ensureCentralUserDataFolders();
+        const logFile = path.join(centralUserDataPath, 'launcher.log');
+        try {
+            if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) {
+                const lines = fs.readFileSync(logFile, 'utf8').split(/\r?\n/);
+                fs.writeFileSync(logFile, lines.slice(-1000).join('\n') + '\n', 'utf8');
+            }
+        } catch (_) { }
+        const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+        const line = `[${nowStr}] [${String(d.level || 'info').toUpperCase()}] [${d.category || 'Systém'}] ${d.message || ''}${d.detail ? ' | ' + String(d.detail).replace(/\r?\n/g, ' ; ') : ''}\n`;
+        fs.appendFileSync(logFile, line, 'utf8');
+    } catch (_) { }
 });
 
 document.addEventListener('lc:open-userdata', () => {

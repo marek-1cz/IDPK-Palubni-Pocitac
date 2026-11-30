@@ -1137,25 +1137,33 @@ function findTokenPrefixAudio(testCanon) {
     const stopTokens = getStopTokens(testCanon);
     if (stopTokens.length < 2) return null;
     const SHORT_ALLOW = new Set(['st', 'kr', 'ot', 'cs', 'ul', 'cz']);
-    let best = null;
-    let bestScore = -1;
+    const scored = [];
     for (const entry of _AUDIO_TOKEN_ENTRIES) {
         if (entry.tokens.length !== stopTokens.length) continue;
+        // První token musí mít alespoň 3 znaky (obec/základ), aby nevznikaly náhodné shody
+        if (entry.tokens[0].length < 3 && !SHORT_ALLOW.has(entry.tokens[0])) continue;
         let ok = true;
         let score = 0;
+        let longTokens = 0;
         for (let i = 0; i < stopTokens.length; i++) {
             const wt = entry.tokens[i];
             const st = stopTokens[i];
-            if (wt.length < 3 && !SHORT_ALLOW.has(wt)) { ok = false; break; }
             if (!st.startsWith(wt)) { ok = false; break; }
+            if (wt.length >= 3 || SHORT_ALLOW.has(wt)) longTokens++;
             score += wt.length + (wt === st ? 5 : 0);
         }
-        if (ok && score > bestScore) {
-            bestScore = score;
-            best = entry.file;
+        const minLongRequired = stopTokens.length >= 3 ? 2 : 2;
+        if (ok && longTokens >= minLongRequired) {
+            scored.push({ file: entry.file, score });
         }
     }
-    return best;
+    if (!scored.length) return null;
+    scored.sort((a, b) => b.score - a.score);
+    if (scored.length > 1 && scored[0].score === scored[1].score) {
+        const tied = scored.filter(x => x.score === scored[0].score).map(x => x.file);
+        return { ambiguous: true, candidates: tied.slice(0, 4) };
+    }
+    return { ambiguous: false, file: scored[0].file };
 }
 
 const STOP_KNOWN_ALIASES = {
@@ -1168,6 +1176,9 @@ function resolveStopAudio(stopName, localStopMap = null, options = {}) {
     const canon = canonicalizeStopName(stopName);
     if (!canon) return null;
     const verifyExists = Boolean(options && options.verifyExists);
+    const includeDiagnostics = Boolean(options && options.includeDiagnostics);
+    const missingCatalogFiles = [];
+    const ambiguousCandidates = [];
 
     const candidates = [canon];
     if (STOP_KNOWN_ALIASES[canon] && !candidates.includes(STOP_KNOWN_ALIASES[canon])) {
@@ -1179,6 +1190,11 @@ function resolveStopAudio(stopName, localStopMap = null, options = {}) {
         if (verifyExists) {
             const existing = entries.find(e => Boolean(findExistingAudioFilePath(e.audio)));
             if (existing) return existing;
+            entries.forEach(e => {
+                if (e && e.audio && !missingCatalogFiles.includes(e.audio)) {
+                    missingCatalogFiles.push(e.audio);
+                }
+            });
             return null;
         }
         return entries[0];
@@ -1228,10 +1244,39 @@ function resolveStopAudio(stopName, localStopMap = null, options = {}) {
         if (audioIdx.has(noSpace)) {
             return { source: 'direct_wav_nospace', audio: audioIdx.get(noSpace), lineData: "" };
         }
-        const prefixWav = findTokenPrefixAudio(testCanon);
-        if (prefixWav) {
-            return { source: 'direct_wav_prefix', audio: prefixWav, lineData: "" };
+        const prefixHit = findTokenPrefixAudio(testCanon);
+        if (prefixHit && !prefixHit.ambiguous && prefixHit.file) {
+            return { source: 'direct_wav_prefix', audio: prefixHit.file, lineData: "" };
         }
+        if (prefixHit && prefixHit.ambiguous && Array.isArray(prefixHit.candidates)) {
+            prefixHit.candidates.forEach(c => {
+                if (!ambiguousCandidates.includes(c)) ambiguousCandidates.push(c);
+            });
+        }
+    }
+
+    if (includeDiagnostics) {
+        const idxSize = (_AUDIO_FILES_INDEX ? _AUDIO_FILES_INDEX.size : 0) + (_AUDIO_TOKEN_ENTRIES ? _AUDIO_TOKEN_ENTRIES.length : 0);
+        if (idxSize === 0) {
+            return { matched: false, reasonCode: 'no_sound_dirs', reasonText: 'Nebyla nalezena žádná složka se zvuky hry (zkontrolujte nainstalovanou verzi hry).' };
+        }
+        if (missingCatalogFiles.length > 0) {
+            return {
+                matched: false,
+                reasonCode: 'catalog_file_missing',
+                expectedAudio: missingCatalogFiles[0],
+                reasonText: `V katalogu linek je „${missingCatalogFiles[0]}“, ale soubor na disku chybí.`
+            };
+        }
+        if (ambiguousCandidates.length > 0) {
+            return {
+                matched: false,
+                reasonCode: 'ambiguous',
+                candidates: ambiguousCandidates,
+                reasonText: `Více podobných souborů (${ambiguousCandidates.join(', ')}) – vyberte ručně.`
+            };
+        }
+        return { matched: false, reasonCode: 'not_found', reasonText: 'Zvuk pro tuto zastávku v originálních linkách ani ve zvuky/zastavky neexistuje.' };
     }
 
     return null;
@@ -3660,9 +3705,20 @@ ipcMain.handle('auto-match-stops-audio', async (event, stops) => {
     try { if (!fs.existsSync(soundsDir)) fs.mkdirSync(soundsDir, { recursive: true }); } catch (_) { }
     try { if (!fs.existsSync(zastavkyDir)) fs.mkdirSync(zastavkyDir, { recursive: true }); } catch (_) { }
 
+    const SOURCE_LABELS = {
+        global_txt_exact: 'oficiální katalog linek (přesná shoda)',
+        global_txt_token: 'oficiální katalog linek (shoda slov)',
+        direct_wav: 'složka zvuky/zastavky (přesný název)',
+        direct_wav_nospace: 'složka zvuky/zastavky (bez mezer)',
+        direct_wav_prefix: 'chytrá zkratka názvu souboru'
+    };
+
     return stops.map(s => {
         const name = typeof s === 'string' ? s : (s.n || s.name || '');
-        const res = resolveStopAudio(name, null, { verifyExists: true });
+        if (!String(name).trim()) {
+            return { name, matched: false, audio: null, reasonCode: 'empty_name', reasonText: 'Zastávka nemá vyplněný název.' };
+        }
+        const res = resolveStopAudio(name, null, { verifyExists: true, includeDiagnostics: true });
         if (res && res.audio) {
             const resolvedPath = findExistingAudioFilePath(res.audio);
             if (resolvedPath) {
@@ -3689,12 +3745,26 @@ ipcMain.handle('auto-match-stops-audio', async (event, stops) => {
                     matched: true,
                     audio: baseAudio,
                     source: res.source,
+                    matchedVia: SOURCE_LABELS[res.source] || res.source,
                     filePath: finalPath,
                     url: 'file:///' + finalPath.replace(/\\/g, '/')
                 };
             }
+            return {
+                name,
+                matched: false,
+                audio: null,
+                reasonCode: 'file_missing',
+                reasonText: `Nalezen název „${res.audio}“, ale fyzický soubor na disku chybí.`
+            };
         }
-        return { name, matched: false, audio: null };
+        return {
+            name,
+            matched: false,
+            audio: null,
+            reasonCode: (res && res.reasonCode) || 'not_found',
+            reasonText: (res && res.reasonText) || 'Zvuk pro tuto zastávku nebyl nalezen.'
+        };
     });
 });
 

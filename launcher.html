@@ -999,6 +999,7 @@ button.chip.dl:hover{border-color:var(--blue);color:#fff}
               <div class="progress-bar"><div class="progress-fill" id="ap-bar" style="background:linear-gradient(90deg,#3b82f6,#93c5fd)"></div></div>
               <button class="btn sm" id="snd-multi"><svg class="ic"><use href="#i-upload"/></svg>Nahrát více souborů</button>
               <button class="btn sm ghost" id="snd-auto-match" title="Automaticky dohledá a přiřadí hlášení pro zastávky z originálních linek" style="margin-left:6px;"><svg class="ic"><use href="#i-refresh"/></svg>Doplnit z originálu</button>
+              <button class="btn sm ghost" id="snd-match-log" title="Zobrazit podrobný log přiřazování zvuků a launcheru" style="margin-left:6px;"><svg class="ic"><use href="#i-info"/></svg>Log</button>
             </div>
             <div class="stop-head" id="stop-head"></div>
             <div class="stops" id="stops"></div>
@@ -1106,6 +1107,7 @@ button.chip.dl:hover{border-color:var(--blue);color:#fff}
           <div class="card-h"><svg class="ic"><use href="#i-info"/></svg>O aplikaci</div>
           <div class="row"><div class="ri"><svg class="ic"><use href="#i-rocket"/></svg></div><div class="rt"><b>Launcher <span id="settings-launcher-version">Verze Launcheru: v1.0.14</span></b><small>Hra <span id="settings-app-version">V1.6.3</span> · OIS IDPK © 2026 · CC BY 4.0</small></div>
             <button class="btn sm" id="btn-check-launcher-update"><svg class="ic" id="btn-check-launcher-icon"><use href="#i-refresh"/></svg><span id="btn-check-launcher-text">Zkontrolovat launcher</span></button></div>
+          <div class="row"><div class="ri"><svg class="ic"><use href="#i-info"/></svg></div><div class="rt"><b>Log launcheru</b><small>Historie akcí, chyb a diagnostika přiřazování zvuků</small></div><button class="btn sm" id="btn-open-launcher-log">Zobrazit log</button></div>
           <div class="row"><div class="ri"><svg class="ic"><use href="#i-users"/></svg></div><div class="rt"><b>Komunita na Discordu</b><small>Novinky, podpora a sdílení linek</small></div><a class="btn sm" id="settings-discord-link" href="https://discord.com/invite/vmTagbC9mF" target="_blank" rel="noopener">Připojit se</a></div>
         </div>
       </div>
@@ -1280,6 +1282,35 @@ button.chip.dl:hover{border-color:var(--blue);color:#fff}
     <div class="acts row2" style="margin-top:14px;">
       <button class="btn" id="md-cancel">Zrušit</button>
       <button class="btn solid-danger" id="md-confirm" disabled><svg class="ic"><use href="#i-trash"/></svg>Smazat vybrané</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Log launcheru ===== -->
+<div class="modal" id="launcher-log-modal" hidden>
+  <div class="mbox" style="width:760px;max-width:95vw;text-align:left;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="mico b" style="margin:0;"><svg class="ic"><use href="#i-info"/></svg></div>
+        <div>
+          <h3 style="margin:0;font-size:16px;">Log launcheru &amp; diagnostika zvuků</h3>
+          <small style="color:var(--dim);">Uloženo také v <code>%appdata%\idpk-palubni-pocitac\userdata\launcher.log</code></small>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;" id="ll-filters">
+        <button class="chip on" data-lf="all">Vše</button>
+        <button class="chip" data-lf="issues">Chyby &amp; varování</button>
+        <button class="chip" data-lf="Zvuky">Zvuky</button>
+        <button class="chip" data-lf="Linky">Linky</button>
+      </div>
+    </div>
+    <div id="ll-list" style="max-height:360px;overflow-y:auto;background:rgba(0,0,0,0.35);border:1px solid var(--line2);border-radius:10px;padding:10px;font-family:monospace;font-size:11.5px;display:flex;flex-direction:column;gap:6px;"></div>
+    <div class="acts" style="display:flex;justify-content:space-between;gap:10px;margin-top:14px;flex-wrap:wrap;">
+      <div style="display:flex;gap:8px;">
+        <button class="btn sm ghost" id="ll-copy">Kopírovat log</button>
+        <button class="btn sm ghost danger" id="ll-clear">Vymazat</button>
+      </div>
+      <button class="btn" id="ll-close">Zavřít</button>
     </div>
   </div>
 </div>
@@ -1702,10 +1733,73 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   function showError(title, text) { $('launcher-error-title').textContent = title || 'Něco se nepovedlo'; $('launcher-error-text').textContent = text || ''; $('launcher-error-message').hidden = false; }
   function hideError() { $('launcher-error-message').hidden = true; }
 
+  /* ---------------- log launcheru ---------------- */
+  S.logs = S.logs || [];
+  S.logFilter = 'all';
+  const LOG_LVL_STYLE = {
+    ok: { lbl: 'OK', bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7' },
+    info: { lbl: 'INFO', bg: 'rgba(59,130,246,0.16)', fg: '#93c5fd' },
+    warn: { lbl: 'WARN', bg: 'rgba(245,158,11,0.18)', fg: '#fcd34d' },
+    err: { lbl: 'ERR', bg: 'rgba(239,68,68,0.18)', fg: '#fca5a5' }
+  };
+  function renderLauncherLogs() {
+    const box = $('ll-list');
+    if (!box) return;
+    const f = S.logFilter || 'all';
+    const items = S.logs.filter(x => {
+      if (f === 'issues') return x.level === 'warn' || x.level === 'err';
+      if (f !== 'all') return x.category === f;
+      return true;
+    });
+    box.innerHTML = items.slice().reverse().map(x => {
+      const st = LOG_LVL_STYLE[x.level] || LOG_LVL_STYLE.info;
+      return `<div style="padding:6px 8px;border-radius:7px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);line-height:1.4;">
+        <span style="color:var(--dim);">[${esc(x.ts)}]</span>
+        <span style="display:inline-block;padding:0 5px;border-radius:4px;font-weight:800;font-size:10px;background:${st.bg};color:${st.fg};margin:0 4px;">${st.lbl}</span>
+        <span style="color:#38bdf8;font-weight:700;">[${esc(x.category)}]</span>
+        <span style="color:var(--text);">${esc(x.message)}</span>
+        ${x.detail ? `<div style="color:var(--dim);margin-top:2px;padding-left:10px;white-space:pre-wrap;word-break:break-word;">${esc(x.detail)}</div>` : ''}
+      </div>`;
+    }).join('') || '<div style="color:var(--dim);text-align:center;padding:24px;">Zatím žádné záznamy pro tento filtr.</div>';
+  }
+  function addLauncherLog(level, category, message, detail = '', persist = true) {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const ts = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const entry = { ts, level: level || 'info', category: category || 'Systém', message: String(message || ''), detail: detail ? String(detail) : '' };
+    S.logs.push(entry);
+    if (S.logs.length > 300) S.logs.shift();
+    if ($('launcher-log-modal') && !$('launcher-log-modal').hidden) renderLauncherLogs();
+    if (persist) emit('launcher-log', entry);
+  }
+  window.addLauncherLog = addLauncherLog;
+  function openLauncherLogModal(defaultFilter) {
+    if (defaultFilter) {
+      S.logFilter = defaultFilter;
+      $$('#ll-filters .chip').forEach(b => b.classList.toggle('on', b.dataset.lf === S.logFilter));
+    }
+    renderLauncherLogs();
+    openModal('launcher-log-modal');
+  }
+  $$('#ll-filters .chip').forEach(b => (b.onclick = () => {
+    S.logFilter = b.dataset.lf || 'all';
+    $$('#ll-filters .chip').forEach(x => x.classList.toggle('on', x === b));
+    renderLauncherLogs();
+  }));
+  if ($('btn-open-launcher-log')) $('btn-open-launcher-log').onclick = () => openLauncherLogModal('all');
+  if ($('snd-match-log')) $('snd-match-log').onclick = () => openLauncherLogModal('Zvuky');
+  if ($('ll-close')) $('ll-close').onclick = () => closeModal('launcher-log-modal');
+  if ($('ll-clear')) $('ll-clear').onclick = () => { S.logs = []; renderLauncherLogs(); };
+  if ($('ll-copy')) $('ll-copy').onclick = async () => {
+    const txt = S.logs.map(x => `[${x.ts}] [${String(x.level).toUpperCase()}] [${x.category}] ${x.message}${x.detail ? ' | ' + x.detail : ''}`).join('\n');
+    try { await navigator.clipboard.writeText(txt); toast('ok', 'Log zkopírován', `${S.logs.length} řádků ve schránce.`, 2500, true); } catch (_) { }
+  };
+
   /* ---------------- toasty ---------------- */
   const TI = { ok: 'check', info: 'info', warn: 'alert', err: 'x' };
-  function toast(type, title, text, ms) {
+  function toast(type, title, text, ms, silentLog) {
     ms = ms || 4200;
+    if (!silentLog) addLauncherLog(type === 'err' ? 'err' : (type === 'warn' ? 'warn' : (type === 'ok' ? 'ok' : 'info')), 'UI', title, text || '');
     const t = document.createElement('div'); t.className = 'toast ' + type; t.style.setProperty('--dur', ms + 'ms');
     t.innerHTML = '<div class="ti">' + ic(TI[type] || 'info') + '</div><div><b>' + esc(title) + '</b>' + (text ? '<small>' + esc(text) + '</small>' : '') + '</div>';
     $('toasts').appendChild(t);
@@ -3383,7 +3477,7 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   /* ---------- editor linky ---------- */
   let E = {}; let sndTarget = null;
   const sfi = document.createElement('input'); sfi.type = 'file'; sfi.accept = '.mp3,.wav,.ogg,.oga,.m4a,.aac,.flac,.opus,audio/*'; sfi.hidden = true; document.body.appendChild(sfi);
-  sfi.onchange = async () => { const f = sfi.files[0]; sfi.value = ''; if (!f || !sndTarget) return; if (await attachSound(sndTarget, f)) { dirty(); renderEdit(); toast('ok', 'Hlášení přidáno', f.name + (sndTarget.snd.dur != null ? ' · ' + fmtDur(sndTarget.snd.dur) : '')); } };
+  sfi.onchange = async () => { const f = sfi.files[0]; sfi.value = ''; if (!f || !sndTarget) return; if (await attachSound(sndTarget, f)) { delete sndTarget.matchReason; dirty(); renderEdit(); toast('ok', 'Hlášení přidáno', f.name + (sndTarget.snd.dur != null ? ' · ' + fmtDur(sndTarget.snd.dur) : '')); } };
   let sysFiTarget = null;
   const sysFi = document.createElement('input'); sysFi.type = 'file'; sysFi.accept = sfi.accept; sysFi.hidden = true; document.body.appendChild(sysFi);
   sysFi.onchange = async () => {
@@ -3400,44 +3494,129 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     toast('ok', 'Všeobecné hlášení nastaveno', f.name);
   };
   const mfi = document.createElement('input'); mfi.type = 'file'; mfi.accept = sfi.accept; mfi.multiple = true; mfi.hidden = true; document.body.appendChild(mfi);
-  mfi.onchange = async () => {
-    const files = Array.from(mfi.files); mfi.value = ''; if (!files.length) return; let n = 0, used = new Set();
-    const empty = () => E.stops.filter((s) => !s.snd);
-    for (const f of files) {
-      const base = norm(f.name.replace(/\.[^.]+$/, '')); let st = E.stops.find((s) => !used.has(s.id) && base.length > 2 && (norm(s.n) === base || norm(s.n).includes(base) || base.includes(norm(s.n)) && norm(s.n).length > 2));
-      if (!st) st = empty().find((s) => !used.has(s.id)); if (!st) { toast('warn', 'Není kam přiřadit', 'Všechny zastávky už mají hlášení.'); break; }
-      if (await attachSound(st, f)) { used.add(st.id); n++; }
+  const smartScoreFileToStop = (fileName, stopName) => {
+    const cleanFile = norm(String(fileName || '').replace(/\.[^.]+$/, '').replace(/^\d{1,3}[\s_.-]+/, '').replace(/_/g, ' '));
+    const cleanStop = norm(stopName || '');
+    if (!cleanFile || !cleanStop) return 0;
+    if (cleanFile === cleanStop) return 100;
+    const fToks = cleanFile.split(' ').filter(Boolean);
+    const sToks = cleanStop.split(' ').filter(Boolean);
+    if (fToks.length >= 2 && fToks.length === sToks.length) {
+      let allPrefix = true, longCnt = 0;
+      for (let i = 0; i < sToks.length; i++) {
+        if (!sToks[i].startsWith(fToks[i])) { allPrefix = false; break; }
+        if (fToks[i].length >= 3) longCnt++;
+      }
+      if (allPrefix && longCnt >= 2) return 85;
     }
-    if (n) { dirty(); renderEdit(); toast('ok', 'Přiřazeno ' + n + ' hlášení', 'Podle názvu souboru, jinak v pořadí zastávek. Zkontrolujte.', 5500); }
+    if (cleanFile.length > 2 && (cleanStop.includes(cleanFile) || (cleanStop.length > 2 && cleanFile.includes(cleanStop)))) return 65;
+    return 0;
+  };
+  mfi.onchange = async () => {
+    const files = Array.from(mfi.files); mfi.value = ''; if (!files.length) return;
+    let byName = 0, byOrder = 0, used = new Set(), skipped = [];
+    const remainingFiles = [];
+    const validFiles = [];
+    for (const f of files) {
+      if (!isAudio(f)) {
+        skipped.push(`${f.name}: nepodporovaný formát souboru`);
+        addLauncherLog('warn', 'Zvuky', `Soubor „${f.name}“ přeskočen`, 'Nepodporovaný formát (povoleno MP3, WAV, OGG, M4A, AAC, FLAC).');
+      } else {
+        validFiles.push(f);
+      }
+    }
+    // 1. Průchod: chytré přiřazení podle názvu / zkratek tokenů (nejvyšší skóre má přednost)
+    for (const f of validFiles) {
+      let bestStop = null, bestScore = 0;
+      for (const s of E.stops) {
+        if (!s || used.has(s.id) || s.snd) continue;
+        const sc = smartScoreFileToStop(f.name, s.n || s.orig);
+        if (sc > bestScore) { bestScore = sc; bestStop = s; }
+      }
+      if (bestStop && bestScore >= 65) {
+        if (await attachSound(bestStop, f)) {
+          delete bestStop.matchReason;
+          used.add(bestStop.id);
+          byName++;
+          addLauncherLog('ok', 'Zvuky', `Soubor „${f.name}“ → [${bestStop.n}]`, `Přiřazeno chytrou shodou názvu (skóre ${bestScore}).`);
+          continue;
+        }
+      }
+      remainingFiles.push(f);
+    }
+    // 2. Průchod: zbylé soubory přiřadit postupně na volné zastávky v pořadí
+    for (const f of remainingFiles) {
+      const st = E.stops.find((s) => s && !s.snd && !used.has(s.id));
+      if (!st) {
+        skipped.push(`${f.name}: všechny zastávky už mají hlášení`);
+        addLauncherLog('warn', 'Zvuky', `Soubor „${f.name}“ nepřiřazen`, 'Všechny zastávky na trase už mají přiřazené hlášení.');
+        continue;
+      }
+      if (await attachSound(st, f)) {
+        delete st.matchReason;
+        used.add(st.id);
+        byOrder++;
+        addLauncherLog('info', 'Zvuky', `Soubor „${f.name}“ → [${st.n}]`, 'Název souboru neodpovídal žádné zastávce, přiřazeno v pořadí na volnou pozici.');
+      } else {
+        skipped.push(`${f.name}: nepodařilo se připojit`);
+      }
+    }
+    const totalAdded = byName + byOrder;
+    if (totalAdded > 0) { dirty(); renderEdit(); }
+    const parts = [];
+    if (byName) parts.push(`${byName}× podle názvu`);
+    if (byOrder) parts.push(`${byOrder}× podle pořadí`);
+    if (skipped.length) parts.push(`${skipped.length}× přeskočeno (viz Log)`);
+    toast(totalAdded ? (skipped.length ? 'info' : 'ok') : 'warn', totalAdded ? `Přiřazeno ${totalAdded} hlášení` : 'Nic nebylo přiřazeno', parts.join(' · ') || 'Zkontrolujte formát souborů a volné zastávky.', 6500);
   };
   $('snd-multi').onclick = () => mfi.click();
 
   let customAutoMatchAudio = null;
   async function autoMatchStopsFromOrigin(stops) {
-    if (!stops || !stops.length) return 0;
+    if (!stops || !stops.length) return { matched: 0, totalEmpty: 0, unmatchedReasons: [] };
+    const emptyTargets = stops.filter(s => s && !s.snd);
     const fn = customAutoMatchAudio || (typeof window.autoMatchStopsAudio === 'function' ? window.autoMatchStopsAudio : null);
-    if (!fn) return 0;
+    if (!fn) {
+      addLauncherLog('warn', 'Zvuky', 'Automatické doplnění není dostupné', 'Chybí napojení IPC autoMatchStopsAudio.');
+      return { matched: 0, totalEmpty: emptyTargets.length, unmatchedReasons: ['Automatické vyhledávání není inicializováno.'] };
+    }
     try {
       const list = stops.map((s) => s.n || s.orig || s.name || '');
       const matches = await fn(list);
-      if (!Array.isArray(matches)) return 0;
+      if (!Array.isArray(matches)) return { matched: 0, totalEmpty: emptyTargets.length, unmatchedReasons: [] };
       let matchedCount = 0;
+      const unmatchedDetails = [];
       stops.forEach((s, idx) => {
+        if (!s || s.snd) return;
         const m = matches[idx];
-        if (m && m.matched && !s.snd) {
+        if (m && m.matched) {
           s.snd = {
             name: m.audio,
             dur: 2.0,
             url: m.url || ('file:///' + (m.filePath || '').replace(/\\/g, '/')),
             autoMatched: true
           };
+          delete s.matchReason;
           matchedCount++;
+          addLauncherLog('ok', 'Zvuky', `[${s.n || s.orig}] → ${m.audio}`, m.matchedVia ? `Zdroj: ${m.matchedVia}` : '');
+        } else {
+          const reason = (m && m.reasonText) || 'Zvuk pro tuto zastávku nebyl v originálních linkách nalezen.';
+          s.matchReason = reason;
+          unmatchedDetails.push({ stop: s.n || s.orig || `#${idx + 1}`, reason });
         }
       });
-      return matchedCount;
+      if (unmatchedDetails.length > 0) {
+        const preview = unmatchedDetails.slice(0, 8).map(u => `• ${u.stop}: ${u.reason}`).join('\n') +
+          (unmatchedDetails.length > 8 ? `\n… a dalších ${unmatchedDetails.length - 8} zastávek.` : '');
+        addLauncherLog('warn', 'Zvuky', `Automatické doplnění: ${matchedCount} přiřazeno, ${unmatchedDetails.length} nepřiřazeno`, preview);
+      } else if (matchedCount > 0) {
+        addLauncherLog('ok', 'Zvuky', `Automatické doplnění: všech ${matchedCount} chybějících zastávek spárováno`);
+      }
+      return { matched: matchedCount, totalEmpty: emptyTargets.length, unmatchedReasons: unmatchedDetails };
     } catch(err) {
       console.warn('[autoMatchStopsFromOrigin]', err);
-      return 0;
+      addLauncherLog('err', 'Zvuky', 'Chyba při automatickém doplňování zvuků', err && err.message ? err.message : String(err));
+      return { matched: 0, totalEmpty: emptyTargets.length, unmatchedReasons: [] };
     }
   }
 
@@ -3447,14 +3626,18 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
       toast('info', 'Všechny zastávky už mají hlášení', 'Není potřeba nic doplňovat.');
       return;
     }
-    const matched = await autoMatchStopsFromOrigin(E.stops);
+    const resMatch = await autoMatchStopsFromOrigin(E.stops);
+    const matched = (resMatch && resMatch.matched) || 0;
+    const unmatched = (resMatch && resMatch.unmatchedReasons) || [];
+    renderEdit();
+    updateProg();
     if (matched > 0) {
       dirty();
-      renderEdit();
-      updateProg();
-      toast('ok', 'Doplněno ' + matched + ' hlášení', 'Zvuky byly automaticky přiřazeny z originálních linek. Můžete je libovolně upravit nebo přehrát.');
+      const extra = unmatched.length ? ` Zbývá ${unmatched.length} zastávek (${unmatched[0].stop}: ${unmatched[0].reason} – detaily v Logu).` : ' Všechny zastávky spárovány.';
+      toast('ok', 'Doplněno ' + matched + ' hlášení', extra, 6500);
     } else {
-      toast('warn', 'Nenalezena žádná shoda', 'Pro zbývající zastávky v originálních linkách neexistuje hlášení.');
+      const why = unmatched.length ? `${unmatched[0].stop}: ${unmatched[0].reason} (podrobnosti v tlačítku Log).` : 'Pro zbývající zastávky v originálních linkách neexistuje hlášení.';
+      toast('warn', 'Nenalezena žádná shoda', why, 6500);
     }
   };
 
@@ -3510,11 +3693,14 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     setStatus(false);
 
     if (E.stops && E.stops.some((s) => !s.snd)) {
-      autoMatchStopsFromOrigin(E.stops).then((cnt) => {
+      autoMatchStopsFromOrigin(E.stops).then((resMatch) => {
+        const cnt = (resMatch && resMatch.matched) || 0;
+        const unmatched = (resMatch && resMatch.unmatchedReasons) || [];
+        renderEdit();
+        updateProg();
         if (cnt > 0) {
-          renderEdit();
-          updateProg();
-          toast('ok', 'Doplněno ' + cnt + ' originálních hlášení', 'Nalezeny zvuky z oficiální knihovny pro sdílené zastávky.');
+          const note = unmatched.length ? ` (${unmatched.length} zastávek bez shody – viz Log nebo nápovědu u zastávky)` : '';
+          toast('ok', 'Doplněno ' + cnt + ' originálních hlášení', 'Nalezeny zvuky z oficiální knihovny pro sdílené zastávky.' + note);
         }
       });
     }
@@ -3523,13 +3709,14 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   function dirty() { setStatus(true); }
   function updateProg() { const t = (E.stops || []).length, a = (E.stops || []).filter((s) => s && s.snd).length; $('ap-text').textContent = 'Hlášení ' + a + ' / ' + t; $('ap-bar').style.width = (t ? (a / t) * 100 : 0) + '%'; $('aprog').classList.toggle('done', t > 0 && a === t); }
   const audHtml = (s) => (s && s.snd) ? '<span class="aud' + (s.snd._p ? ' play' : '') + '"><button data-a="play" title="' + (s.snd._p ? 'Zastavit' : 'Přehrát') + '">' + ic(s.snd._p ? 'min' : 'play') + '</button><em title="' + esc(s.snd.name || '') + '">' + esc(s.snd.name || '') + '</em>' + (s.snd.autoMatched ? '<span style="font-size:9.5px;font-weight:800;background:rgba(56,189,248,.18);color:#38bdf8;padding:1px 5px;border-radius:4px;margin-right:2px;" title="Automaticky doplněno z originálu">ORIGINÁL</span>' : '') + '<small>' + fmtDur(s.snd.dur) + '</small><button data-a="rmsnd" title="Odebrat hlášení">' + ic('x') + '</button></span>'
-    : '<button class="aup" data-a="up">' + ic('upload') + 'Nahrát hlášení</button>';
+    : '<button class="aup" data-a="up" title="' + esc((s && s.matchReason) || 'Nahrát zvuk pro tuto zastávku') + '">' + ic('upload') + 'Nahrát hlášení</button>';
   const metaOf = (s) => {
     if (!s) return '';
     const z = s.z || '–';
     const reqStr = s.req ? ' · na znamení' : '';
     const origStr = (s.n && s.orig && s.n !== s.orig) ? ' · GTFS: ' + esc(s.orig) : '';
-    return 'pásmo ' + esc(z) + reqStr + origStr;
+    const reasonStr = (!s.snd && s.matchReason) ? ' · <span style="color:#fbbf24;" title="' + esc(s.matchReason) + '">' + esc(s.matchReason) + '</span>' : '';
+    return 'pásmo ' + esc(z) + reqStr + origStr + reasonStr;
   };
   function renderEdit() {
     if (!E) E = {};
@@ -4465,6 +4652,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     renderAdmin,
     openEdit,
     selectVersion,
+    log: addLauncherLog,
+    openLog: openLauncherLogModal,
     updateStorageUI: (data) => {
       if (!data) return;
       $('sm-sounds-size').textContent = data.soundsSize || '0 MB';
