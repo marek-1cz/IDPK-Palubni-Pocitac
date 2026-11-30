@@ -2413,7 +2413,7 @@ ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj, route
                 const checkAndGet = (key) => { let part = parts.find(p => p.trim().startsWith(key)); if (!part) return null; let colonIdx = part.indexOf(':'); if (colonIdx === -1) return null; let val = part.substring(colonIdx + 1).trim(); if (val === "") return null; return val.replace(/"/g, ''); };
                 let tName = checkAndGet('Display'); if (tName) finalName = tName;
                 let tZone = checkAndGet('Tarifní zona'); if (tZone) finalZone = tZone;
-                let tTime = checkAndGet('Čas'); if (tTime) finalTime = tTime;
+                let tTime = checkAndGet('Čas'); if (!finalTime && tTime) finalTime = tTime;
                 let tOthers = checkAndGet('Další znaky'); if (tOthers && (tOthers.includes('ZZ') || tOthers.includes('KZ'))) finalType = 'z';
             }
             finalZone = cleanZones(finalZone);
@@ -2439,7 +2439,7 @@ function mergeStops(gtfsStops, textFileLines) {
             const checkAndGet = (key) => { let part = parts.find(p => p.trim().startsWith(key)); if (!part) return null; let colonIdx = part.indexOf(':'); if (colonIdx === -1) return null; let val = part.substring(colonIdx + 1).trim(); if (val === "") return null; return val.replace(/"/g, ''); };
             let tName = checkAndGet('Display'); if (tName) finalName = tName;
             let tZone = checkAndGet('Tarifní zona'); if (tZone) finalZone = tZone;
-            let tTime = checkAndGet('Čas'); if (tTime) finalTime = tTime;
+            let tTime = checkAndGet('Čas'); if (!finalTime && tTime) finalTime = tTime;
             let tOthers = checkAndGet('Další znaky'); if (tOthers && (tOthers.includes('ZZ') || tOthers.includes('KZ'))) finalType = 'z';
         }
         finalZone = cleanZones(finalZone);

@@ -4113,8 +4113,11 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     renderMine(l.id);
 
     l.status = 'pending';
+    const isAlreadyUploaded = Boolean(l.commId);
     const pendingEntry = {
       id: l.commId || l.id,
+      _tempLocalId: l.id,
+      _uploading: !isAlreadyUploaded,
       num: l.num,
       name: l.name,
       author: $('hwid-display').textContent,
@@ -4225,7 +4228,11 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
       const safeNum = String(q.num || 'custom').replace(/[^a-zA-Z0-9_-]/g, '') || 'custom';
 
       let modBtns = '';
-      if (bucket === 'pending') {
+      if (q._uploading) {
+        modBtns = '<button class="btn sm" disabled style="opacity:0.85;">' + ic('clock') + 'Nahrává se na server…</button>';
+      } else if (q._deciding) {
+        modBtns = '<button class="btn sm" disabled style="opacity:0.85;">' + ic('clock') + 'Ukládá se rozhodnutí…</button>';
+      } else if (bucket === 'pending') {
         modBtns =
           '<button class="btn danger sm" data-d="no" data-id="' + esc(q.id) + '">' + ic('x') + 'Zamítnout</button>' +
           '<button class="btn green sm" data-d="ok" data-id="' + esc(q.id) + '">' + ic('check') + 'Schválit</button>' +
@@ -4336,6 +4343,25 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     const allList = getAdminSource();
     const q = allList.find((x) => String(x.id) === String(id));
     if (!q) return;
+    if (q._uploading || q._deciding) {
+      toast('info', 'Počkejte prosím', q._uploading ? 'Linka se ještě nahrává na server.' : 'Rozhodnutí se již ukládá.');
+      return;
+    }
+    if (!(CONFIG.DEMO || asUser)) {
+      q._deciding = true;
+      renderAdmin();
+      emit('line-decision', {
+        id: q.id,
+        num: q.num,
+        version: q.version || 'V1',
+        ok,
+        discord: !!o.disc,
+        message: o.msg,
+        version_mode: (o && o.version_mode) || 'new_version',
+        target_version: (o && o.target_version) || ''
+      });
+      return;
+    }
     q.status = ok ? 'approved' : 'rejected';
     q.status_bucket = ok ? 'approved' : 'rejected';
     if (ok) {
@@ -4350,8 +4376,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     const l = S.lines.find((x) => String(x.id) === String(id));
     if (l) { l.status = ok ? 'published' : 'rejected'; if (!ok) l.reject = o.msg || 'Linka byla zamítnuta bez dalšího vysvětlení.'; }
     const qLastStop = (q.stops && q.stops.length) ? (q.stops[q.stops.length - 1].n || '') : '';
-    if ((CONFIG.DEMO || asUser) && ok && (!o || o.version_mode !== 'replace_existing')) S.comm.unshift({ id: 'c' + Date.now(), num: q.num, dest: qLastStop, author: q.author, dl: 0, size: Math.max(8, (q.stops ? q.stops.length : 1) * 5) + ' kB', type: q.type, voice: q.voice, scope: q.scope, version: q.version || 'V1', tags: (q.tags || []).slice(), isNew: true, state: l ? 'installed' : 'idle' });
-    emit('line-decision', { id, num: q.num, ok, discord: !!o.disc, message: o.msg, version_mode: (o && o.version_mode) || 'new_version', target_version: (o && o.target_version) || '' });
+    if (ok && (!o || o.version_mode !== 'replace_existing')) S.comm.unshift({ id: 'c' + Date.now(), num: q.num, dest: qLastStop, author: q.author, dl: 0, size: Math.max(8, (q.stops ? q.stops.length : 1) * 5) + ' kB', type: q.type, voice: q.voice, scope: q.scope, version: q.version || 'V1', tags: (q.tags || []).slice(), isNew: true, state: l ? 'installed' : 'idle' });
+    emit('line-decision', { id, num: q.num, version: q.version || 'V1', ok, discord: !!o.disc, message: o.msg, version_mode: (o && o.version_mode) || 'new_version', target_version: (o && o.target_version) || '' });
     if (asUser) toast(ok ? 'ok' : 'err', 'Linka ' + q.num + (ok ? ' byla schválena' : ' byla zamítnuta'), (ok ? 'Je v Komunitních linkách. ' : 'Důvod uvidíte u linky. ') + 'Oznámení: ' + S.notifyVia + '.', 6500);
     else toast(ok ? 'ok' : 'info', 'Linka ' + q.num + (ok ? ' schválena' : ' zamítnuta'), (ok && o.disc ? 'Oznámení odesláno na Discord. ' : '') + 'Uživatel dostane ' + (o.msg ? 'zprávu přes ' : 'oznámení přes ') + S.notifyVia + '.', 6000);
     renderMine(id); renderComm(); renderAdmin(); syncAdminTab(S.role);

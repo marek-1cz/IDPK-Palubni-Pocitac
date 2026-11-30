@@ -3272,7 +3272,6 @@ function syncRouteFileToLinky(line) {
 
         const stops = Array.isArray(line.stops) ? line.stops : [];
         const stopById = new Map();
-        const firstTimeByStopKey = new Map();
         const trips = Array.isArray(line.trips) ? line.trips : [];
         stops.forEach((s, idx) => {
             if (!s) return;
@@ -3280,16 +3279,6 @@ function syncRouteFileToLinky(line) {
             const sName = (s.n || s.name || '').trim();
             stopById.set(sId, sName);
         });
-        if (trips.length > 0) {
-            for (const t of trips) {
-                for (const item of (t.items || [])) {
-                    const sName = stopById.get(String(item.s)) || String(item.s || '').trim();
-                    if (sName && item.time && !firstTimeByStopKey.has(sName)) {
-                        firstTimeByStopKey.set(sName, String(item.time).trim());
-                    }
-                }
-            }
-        }
 
         for (const s of stops) {
             const stopName = (s.n || s.name || '').trim();
@@ -3303,7 +3292,8 @@ function syncRouteFileToLinky(line) {
                 audioFile = s.audio;
             }
             const zone = s.z || s.zone || '1';
-            const timeStr = firstTimeByStopKey.get(stopName) || '';
+            // Pokud má linka explicitní spoje (sekce Spoje:), jednotlivé časy jsou u spojů; nevpisovat smíchaný čas do Zastávky:
+            const timeStr = trips.length > 0 ? '' : (s.time || '');
             const reqFlag = s.req ? ' Další znaky: ZZ' : '';
             txt += `${stopName} = ${audioFile || stopName} | Display: ${stopName} | Tarifní zona: ${zone} | Čas: ${timeStr} |${reqFlag}\n`;
         }
@@ -4993,6 +4983,16 @@ document.addEventListener('lc:launch-dev-build', async () => {
 document.addEventListener('lc:line-publish', async (e) => {
     const { line, type, voice, tags, desc } = e.detail;
     let cfg = loadConfig();
+    const revertOptimisticPublish = () => {
+        line.status = 'local';
+        if (window.LC && window.LC.S) {
+            const dropTemp = (arr) => Array.isArray(arr) ? arr.filter(x => x && String(x.id) !== String(line.id) && String(x._tempLocalId || '') !== String(line.id)) : arr;
+            window.LC.S.adminRoutes = dropTemp(window.LC.S.adminRoutes);
+            window.LC.S.queue = dropTemp(window.LC.S.queue);
+            if (window.LC.renderMine) window.LC.renderMine(line.id);
+            if (window.LC.renderAdmin) window.LC.renderAdmin();
+        }
+    };
     try {
         const stops = line.stops || [];
         const firstStop = (stops.length) ? (stops[0].n || stops[0].name || (Array.isArray(stops[0]) ? stops[0][0] : '')) : '';
@@ -5063,6 +5063,7 @@ document.addEventListener('lc:line-publish', async (e) => {
         }, 90000);
         const respData = await res.json().catch(() => ({}));
         if (res.status === 401) {
+            revertOptimisticPublish();
             if (window.LC) window.LC.toast('err', 'Ověření relace selhalo', 'Automatické obnovení relace se nezdařilo. Zkuste se prosím odhlásit a přihlásit znovu.');
             return;
         }
@@ -5077,8 +5078,12 @@ document.addEventListener('lc:line-publish', async (e) => {
                 if (respData.route_id && window.LC.S) {
                     const updateId = (arr) => {
                         if (!Array.isArray(arr)) return;
-                        const hit = arr.find(x => String(x.id) === String(line.id));
-                        if (hit) hit.id = String(respData.route_id);
+                        const hit = arr.find(x => x && (String(x.id) === String(line.id) || String(x._tempLocalId || '') === String(line.id)));
+                        if (hit) {
+                            hit.id = String(respData.route_id);
+                            hit._uploading = false;
+                            delete hit._tempLocalId;
+                        }
                     };
                     updateId(window.LC.S.adminRoutes);
                     updateId(window.LC.S.queue);
@@ -5094,22 +5099,42 @@ document.addEventListener('lc:line-publish', async (e) => {
                 });
             }
         } else {
+            revertOptimisticPublish();
             if (window.LC) window.LC.toast('err', 'Chyba odeslání', respData.error || 'Server odmítl linku.');
         }
     } catch (err) {
+        revertOptimisticPublish();
         if (window.LC) window.LC.toast('err', 'Chyba spojení', err.message);
     }
 });
 
 document.addEventListener('lc:line-decision', async (e) => {
-    const { id, ok, discord, message, version_mode, target_version } = e.detail;
+    const { id, num, version, ok, discord, message, version_mode, target_version } = e.detail;
+    const clearDecidingState = () => {
+        if (window.LC && window.LC.S) {
+            const unmark = (arr) => {
+                if (!Array.isArray(arr)) return;
+                arr.forEach(x => { if (x && (String(x.id) === String(id) || (num && String(x.num) === String(num)))) x._deciding = false; });
+            };
+            unmark(window.LC.S.adminRoutes);
+            unmark(window.LC.S.queue);
+            if (window.LC.renderAdmin) window.LC.renderAdmin();
+        }
+    };
     try {
+        let resolvedRouteId = id;
+        if (!/^\d+$/.test(String(resolvedRouteId || '').trim()) && window.LC && window.LC.S && Array.isArray(window.LC.S.lines)) {
+            const localMatch = window.LC.S.lines.find(x => x && (String(x.id) === String(id) || (num && String(x.num) === String(num) && x.commId)));
+            if (localMatch && localMatch.commId) resolvedRouteId = String(localMatch.commId);
+        }
         const res = await authFetch(`${API_BASE}/api/community-routes/decision`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                route_id: id,
-                id: id,
+                route_id: resolvedRouteId,
+                id: resolvedRouteId,
+                num: num || '',
+                version: version || '',
                 ok: ok,
                 discord: discord,
                 message: message,
@@ -5119,15 +5144,17 @@ document.addEventListener('lc:line-decision', async (e) => {
         }, 12000);
         const data = await res.json().catch(() => ({}));
         if (res.status === 401) {
+            clearDecidingState();
             if (window.LC) window.LC.toast('err', 'Ověření relace selhalo', 'Automatické obnovení relace se nezdařilo. Zkuste se prosím odhlásit a přihlásit znovu.');
             return;
         }
         if (res.status === 403) {
+            clearDecidingState();
             await refreshLauncherSessionAndRole(true);
             if (window.LC) window.LC.toast('err', 'Přístup odepřen', data.error || 'Nemáte administrátorská oprávnění.');
             return;
         }
-        if (data.success) {
+        if (res.ok && data.success) {
             if (window.LC) {
                 const statusTitle = ok
                     ? (data.replaced_existing ? `Verze ${data.version || 'V1'} aktualizována` : `Linka schválena (${data.version || 'V1'})`)
@@ -5143,9 +5170,11 @@ document.addEventListener('lc:line-decision', async (e) => {
                 if (window.LC.renderMine) window.LC.renderMine();
             }
         } else {
+            clearDecidingState();
             if (window.LC) window.LC.toast('err', 'Chyba', data.error || 'Operace selhala.');
         }
     } catch (err) {
+        clearDecidingState();
         if (window.LC) window.LC.toast('err', 'Chyba spojení', err.message);
     }
 });
