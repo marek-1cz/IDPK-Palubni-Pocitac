@@ -302,14 +302,37 @@ window.prepareStatsPayload = function() {
         lineToSend = String(routeData.routeId).trim();
     }
     if (!lineToSend || statsAnnouncedStops.length === 0) return null;
-    if (lineToSend.startsWith('user_') || lineToSend.startsWith('comm_') || lineToSend.includes(':::') || routeData.isCustom || routeData.isComm || routeData.isCustomRoute || !isOfficialBuiltinRoute(lineToSend)) {
+    const lowLine = lineToSend.toLowerCase();
+    const isCustomOrCommunity = Boolean(
+        lowLine.startsWith('user_') ||
+        lowLine.startsWith('comm_') ||
+        lowLine.includes('_custom') ||
+        lineToSend.includes(':::') ||
+        routeData.isCustom ||
+        routeData.isComm ||
+        routeData.isCustomRoute ||
+        routeData.isFictional
+    );
+    if (isCustomOrCommunity) {
         return null;
     }
     let dId = localStorage.getItem('discordId') || storedDiscordId || "";
+    if (dId === 'OFFLINE-DRIVER' || dId === 'Neznámý') dId = "";
+    let userEmail = "";
+    try {
+        const cfgFile = path.join(userDataPath, 'config.json');
+        if (fs.existsSync(cfgFile)) {
+            const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+            if (!dId && cfg.discord_id) dId = String(cfg.discord_id).trim();
+            if (cfg.email) userEmail = String(cfg.email).trim().toLowerCase();
+        }
+    } catch (_) { }
+    if (!dId && userEmail) dId = 'email-' + userEmail;
     return {
         line: lineToSend,
         stops: [...statsAnnouncedStops],
-        discord_id: dId
+        discord_id: dId,
+        email: userEmail
     };
 };
 
@@ -3735,6 +3758,7 @@ window.announceStop = function(idx) {
     const stop = routeData.stops[idx]; 
     if(!stop) return; 
     
+    window.trackStopAnnouncement(stop.name, idx);
     window.currentAnnouncingStopName = stop.name || "Neznámá zastávka";
 
     let sequence = ['zvuky/hlaseni/GONG.wav']; 
