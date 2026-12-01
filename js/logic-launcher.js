@@ -51,7 +51,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const http = require('http');
-const { URL } = require('url');
+const { URL, pathToFileURL, fileURLToPath } = require('url');
 const extract = require('extract-zip');
 const { exec, execFile, spawn } = require('child_process');
 const os = require('os');
@@ -3247,9 +3247,119 @@ function updateLCLaunchState(versionName) {
     }
 }
 
+function ensureLineSoundsSyncedToApp(line) {
+    const missing = [];
+    if (!line || typeof line !== 'object') return { synced: 0, missing };
+    const soundsDir = path.join(centralUserDataPath, 'sounds');
+    const zvukyDir = path.join(centralUserDataPath, 'zvuky');
+    const zastavkyDir = path.join(centralUserDataPath, 'zvuky', 'zastavky');
+    [soundsDir, zvukyDir, zastavkyDir].forEach(d => {
+        try { if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true }); } catch (_) { }
+    });
+
+    const candidateDirs = [
+        soundsDir,
+        zastavkyDir,
+        path.join(centralUserDataPath, 'zvuky', 'hlaseni'),
+        zvukyDir
+    ];
+    try {
+        const versionsRoot = path.join(userDataPath, 'versions');
+        if (fs.existsSync(versionsRoot)) {
+            for (const vf of fs.readdirSync(versionsRoot)) {
+                const vBase = path.join(versionsRoot, vf);
+                candidateDirs.push(
+                    path.join(vBase, 'zvuky', 'zastavky'),
+                    path.join(vBase, 'resources', 'zvuky', 'zastavky'),
+                    path.join(vBase, 'zvuky', 'hlaseni'),
+                    path.join(vBase, 'zvuky'),
+                    path.join(vBase, 'sounds')
+                );
+            }
+        }
+    } catch (_) { }
+    if (typeof devPath !== 'undefined' && devPath) {
+        candidateDirs.push(
+            path.join(devPath, 'zvuky', 'zastavky'),
+            path.join(devPath, 'zvuky', 'hlaseni'),
+            path.join(devPath, 'zvuky')
+        );
+    }
+
+    const resolveExistingSource = (rawName, rawUrl) => {
+        if (rawUrl && String(rawUrl).startsWith('file://')) {
+            const rawUnescaped = String(rawUrl).replace(/^file:\/\/\/([a-zA-Z]:)/, '$1').replace(/^file:\/\//i, '');
+            try { if (rawUnescaped && fs.existsSync(rawUnescaped) && fs.statSync(rawUnescaped).isFile()) return rawUnescaped; } catch (_) { }
+            try {
+                const fp = fileURLToPath(String(rawUrl));
+                if (fp && fs.existsSync(fp) && fs.statSync(fp).isFile()) return fp;
+            } catch (_) { }
+        }
+        const base = rawName ? path.basename(String(rawName).trim()) : '';
+        if (!base) return null;
+        for (const dir of candidateDirs) {
+            if (!dir || !fs.existsSync(dir)) continue;
+            const p = path.join(dir, base);
+            if (fs.existsSync(p)) return p;
+            try {
+                const targetLow = base.normalize('NFC').toLowerCase();
+                const hit = fs.readdirSync(dir).find(f => f.normalize('NFC').toLowerCase() === targetLow);
+                if (hit) return path.join(dir, hit);
+            } catch (_) { }
+        }
+        return null;
+    };
+
+    const syncOne = (sndObj, fallbackName, stopLabel) => {
+        const rawName = (sndObj && sndObj.name) || fallbackName || '';
+        const rawUrl = (sndObj && sndObj.url) || '';
+        if (!rawName && !rawUrl) return;
+        const srcPath = resolveExistingSource(rawName, rawUrl);
+        if (!srcPath) {
+            if (rawName) missing.push({ stop: stopLabel || 'Zastávka', file: path.basename(String(rawName).trim()) });
+            return;
+        }
+        const base = path.basename(srcPath);
+        const destSound = path.join(soundsDir, base);
+        const destZast = path.join(zastavkyDir, base);
+        for (const dest of [destSound, destZast]) {
+            try {
+                if (path.resolve(srcPath) !== path.resolve(dest)) {
+                    const srcSz = fs.statSync(srcPath).size;
+                    if (!fs.existsSync(dest) || fs.statSync(dest).size !== srcSz) {
+                        fs.copyFileSync(srcPath, dest);
+                    }
+                }
+            } catch (_) { }
+        }
+        if (sndObj && typeof sndObj === 'object') {
+            sndObj.name = base;
+            sndObj.url = pathToFileURL(destSound).href;
+        }
+    };
+
+    (Array.isArray(line.stops) ? line.stops : []).forEach((s) => {
+        if (!s || typeof s !== 'object') return;
+        const rawName = (s.snd && s.snd.name) || s.audio_file || s.audio || '';
+        if (!rawName && !(s.snd && s.snd.url)) return;
+        if (!s.snd && rawName) s.snd = { name: path.basename(String(rawName).trim()) };
+        syncOne(s.snd, rawName, s.n || s.name || s.orig || 'Zastávka');
+    });
+
+    const gs = (line.general_sounds && typeof line.general_sounds === 'object') ? line.general_sounds : {};
+    for (const gk of ['next', 'req', 'terminus']) {
+        const entry = gs[gk];
+        if (entry && entry.snd) {
+            syncOne(entry.snd, entry.snd.name, `Všeobecné hlášení (${gk})`);
+        }
+    }
+    return { synced: (line.stops || []).length, missing };
+}
+
 function syncRouteFileToLinky(line) {
     if (!line || !line.num) return;
     try {
+        ensureLineSoundsSyncedToApp(line);
         const linkyDir = path.join(centralUserDataPath, 'linky');
         if (!fs.existsSync(linkyDir)) fs.mkdirSync(linkyDir, { recursive: true });
 
@@ -4426,12 +4536,21 @@ document.addEventListener('lc:line-save', (e) => {
         if (!line.author_id) line.author_id = curCfg.discord_id || curCfg.email || currentHWID;
         if (!line.author_name) line.author_name = curCfg.discord_nick || curCfg.email || 'Autor';
         const filePath = path.join(customDataPath, `${line.id}.json`);
+        const syncReport = ensureLineSoundsSyncedToApp(line);
         fs.writeFileSync(filePath, JSON.stringify(line, null, 2), 'utf8');
         syncRouteFileToLinky(line);
         reconcileLinesWithGameApplication();
         try { if (typeof ipcRenderer !== 'undefined' && ipcRenderer.send) ipcRenderer.send('notify-routes-updated'); } catch (_) { }
         if (window.LC) {
-            window.LC.toast('ok', `Linka ${line.num} uložena`, 'Linka byla uložena do vašich linek.');
+            if (syncReport.missing.length > 0) {
+                const sample = syncReport.missing.slice(0, 3).map(m => `${m.stop} (${m.file})`).join(', ');
+                if (window.LC.log) {
+                    syncReport.missing.forEach(m => window.LC.log('warn', 'Zvuky', `Chybí fyzický soubor pro [${m.stop}]: ${m.file}`, 'Soubor nebyl nalezen v userdata/sounds ani zvuky/zastavky. Nahrajte zvuk této zastávce znovu.'));
+                }
+                window.LC.toast('warn', `Linka ${line.num} uložena s chybějícími zvuky (${syncReport.missing.length})`, `Některé soubory chybí na disku (např. ${sample}). Nahrajte je prosím znovu a otevřete Log.`, 8000);
+            } else {
+                window.LC.toast('ok', `Linka ${line.num} uložena`, 'Linka i všechny zvuky byly uloženy do hry.');
+            }
         }
     } catch (err) {
         if (window.LC) window.LC.toast('err', 'Chyba ukládání linky', err.message);
@@ -4924,30 +5043,50 @@ document.addEventListener('lc:line-delete', async (e) => {
     }
 });
 
-document.addEventListener('lc:sound-add', (e) => {
+document.addEventListener('lc:sound-add', async (e) => {
     const { file, stop, stopRef } = e.detail || {};
-    if (file && file.path) {
-        try {
-            const fileName = path.basename(file.path);
-            const targetDirs = [
-                path.join(centralUserDataPath, 'sounds'),
-                path.join(centralUserDataPath, 'zvuky'),
-                path.join(centralUserDataPath, 'zvuky', 'zastavky')
-            ];
-            let firstDest = '';
+    if (!file) return;
+    const rawName = (file.path ? path.basename(file.path) : '') || (file.name ? path.basename(String(file.name)) : '');
+    if (!rawName) return;
+    const targetDirs = [
+        path.join(centralUserDataPath, 'sounds'),
+        path.join(centralUserDataPath, 'zvuky'),
+        path.join(centralUserDataPath, 'zvuky', 'zastavky')
+    ];
+    try {
+        let firstDest = '';
+        if (file.path && fs.existsSync(file.path)) {
             for (const d of targetDirs) {
                 if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
-                const dest = path.join(d, fileName);
+                const dest = path.join(d, rawName);
                 if (!firstDest) firstDest = dest;
-                fs.copyFileSync(file.path, dest);
+                if (path.resolve(file.path) !== path.resolve(dest)) {
+                    fs.copyFileSync(file.path, dest);
+                }
             }
-            // Nastavit funkční lokální URL pro okamžité přehrání v editoru
-            const localFileUrl = 'file:///' + firstDest.replace(/\\/g, '/');
-            if (stopRef && stopRef.snd) {
-                stopRef.snd.url = localFileUrl;
+        } else if (typeof file.arrayBuffer === 'function') {
+            const buf = Buffer.from(await file.arrayBuffer());
+            for (const d of targetDirs) {
+                if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+                const dest = path.join(d, rawName);
+                if (!firstDest) firstDest = dest;
+                fs.writeFileSync(dest, buf);
             }
-        } catch (err) {
-            console.error('Chyba při kopírování zvuku:', err);
+        } else {
+            console.warn('[lc:sound-add] Zdrojová cesta souboru chybí:', rawName, stop);
+            if (window.LC && window.LC.log) {
+                window.LC.log('warn', 'Zvuky', `Soubor „${rawName}“ nelze uložit na disk`, 'Chybí zdrojová cesta i binární obsah souboru.');
+            }
+            return;
+        }
+        if (firstDest && fs.existsSync(firstDest) && stopRef && stopRef.snd) {
+            stopRef.snd.name = rawName;
+            stopRef.snd.url = pathToFileURL(firstDest).href;
+        }
+    } catch (err) {
+        console.error('Chyba při kopírování zvuku:', err);
+        if (window.LC && window.LC.log) {
+            window.LC.log('err', 'Zvuky', `Chyba kopírování „${rawName}“`, err.message || String(err));
         }
     }
 });

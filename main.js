@@ -1030,21 +1030,48 @@ function getSearchDirectories(subFolder) {
     return dirs.filter((d, i, self) => fs.existsSync(d) && self.indexOf(d) === i);
 }
 
+const _SUPPORTED_AUDIO_EXT_RE = /\.(wav|mp3|ogg|oga|m4a|aac|flac|opus|webm)$/i;
+const _SUPPORTED_AUDIO_EXTS = ['.wav', '.mp3', '.ogg', '.oga', '.m4a', '.aac', '.flac', '.opus', '.webm'];
+
 function findExistingAudioFilePath(fileName) {
     if (!fileName) return null;
+    let raw = String(fileName).replace(/"/g, '').trim();
+    if (!raw) return null;
+    if (/^file:\/\//i.test(raw)) {
+        const rawUnescaped = raw.replace(/^file:\/\/\/([a-zA-Z]:)/, '$1').replace(/^file:\/\//i, '');
+        try { if (rawUnescaped && fs.existsSync(rawUnescaped)) return rawUnescaped; } catch (_) { }
+        try { raw = require('url').fileURLToPath(raw); } catch (_) { raw = rawUnescaped; }
+    } else if (/%[0-9a-f]{2}/i.test(raw)) {
+        try { raw = decodeURIComponent(raw); } catch (_) { }
+    }
+    const baseName = path.basename(raw);
+    if (!baseName) return null;
     const dirs = [
         ...getSearchDirectories(path.join('zvuky', 'zastavky')),
         ...getSearchDirectories(path.join('zvuky', 'hlaseni')),
         ...getSearchDirectories('zvuky'),
         ...getSearchDirectories('sounds')
     ];
+    const hasExt = _SUPPORTED_AUDIO_EXT_RE.test(baseName);
+    const candidates = [baseName];
+    const strippedDouble = baseName.replace(/\.(mp3|m4a|ogg|oga|flac|aac|opus|webm)\.wav$/i, '.$1');
+    if (strippedDouble !== baseName) candidates.push(strippedDouble);
+    if (!hasExt) {
+        for (const ext of _SUPPORTED_AUDIO_EXTS) candidates.push(baseName + ext);
+    }
     for (const d of dirs) {
-        const p = path.join(d, fileName);
-        if (fs.existsSync(p)) return p;
-        if (!/\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(fileName)) {
-            const pw = path.join(d, fileName + '.wav');
-            if (fs.existsSync(pw)) return pw;
+        for (const cand of candidates) {
+            const p = path.join(d, cand);
+            if (fs.existsSync(p)) return p;
         }
+    }
+    const candLowers = new Set(candidates.map(c => c.normalize('NFC').toLowerCase()));
+    for (const d of dirs) {
+        try {
+            const entries = fs.readdirSync(d);
+            const hit = entries.find(e => candLowers.has(e.normalize('NFC').toLowerCase()));
+            if (hit) return path.join(d, hit);
+        } catch (_) { }
     }
     return null;
 }
@@ -1077,7 +1104,7 @@ function loadGlobalStopCatalog() {
                 const rParts = right.split('|');
                 let rawAudio = rParts[0].trim().replace(/"/g, '');
                 if (!rawAudio) continue;
-                if (!/\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(rawAudio)) rawAudio += '.wav';
+                if (!_SUPPORTED_AUDIO_EXT_RE.test(rawAudio)) rawAudio += '.wav';
 
                 const canon = canonicalizeStopName(stopName);
                 if (!canon) continue;
@@ -1107,9 +1134,9 @@ function loadAudioFilesIndex() {
     ];
     for (const dir of dirs) {
         try {
-            const files = fs.readdirSync(dir).filter(f => /\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(f));
+            const files = fs.readdirSync(dir).filter(f => _SUPPORTED_AUDIO_EXT_RE.test(f));
             for (const file of files) {
-                const base = file.replace(/\.(wav|mp3|ogg|m4a|aac|flac)$/i, '');
+                const base = file.replace(_SUPPORTED_AUDIO_EXT_RE, '');
                 const canon = canonicalizeStopName(base.replace(/_/g, ' '));
                 if (!_AUDIO_FILES_INDEX.has(canon)) _AUDIO_FILES_INDEX.set(canon, file);
                 const noSpace = canon.replace(/\s+/g, '');
@@ -1206,7 +1233,7 @@ function resolveStopAudio(stopName, localStopMap = null, options = {}) {
             if (localStopMap[testCanon]) {
                 const val = localStopMap[testCanon];
                 const audio = val.split('|')[0].trim().replace(/"/g, '');
-                const finalAudio = /\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(audio) ? audio : audio + '.wav';
+                const finalAudio = _SUPPORTED_AUDIO_EXT_RE.test(audio) ? audio : audio + '.wav';
                 if (!verifyExists || findExistingAudioFilePath(finalAudio)) {
                     return { source: 'local_exact', audio: finalAudio, lineData: val };
                 }
@@ -1214,7 +1241,7 @@ function resolveStopAudio(stopName, localStopMap = null, options = {}) {
             for (const [k, v] of Object.entries(localStopMap)) {
                 if (matchCanonicalStops(testCanon, canonicalizeStopName(k))) {
                     const audio = v.split('|')[0].trim().replace(/"/g, '');
-                    const finalAudio = /\.(wav|mp3|ogg|m4a|aac|flac)$/i.test(audio) ? audio : audio + '.wav';
+                    const finalAudio = _SUPPORTED_AUDIO_EXT_RE.test(audio) ? audio : audio + '.wav';
                     if (!verifyExists || findExistingAudioFilePath(finalAudio)) {
                         return { source: 'local_canon', audio: finalAudio, lineData: v };
                     }
@@ -2197,7 +2224,7 @@ ipcMain.handle('process-hybrid-file', async (event, fileContent) => {
                         let parts = line.split('|');
                         let soundPart = parts[0].trim();
                         let stopName = soundPart.includes('=') ? soundPart.split('=')[0].trim() : soundPart;
-                        let audio = soundPart.includes('=') ? soundPart.split('=')[1].trim() : soundPart;
+                        let audio = (soundPart.includes('=') ? soundPart.split('=')[1].trim() : soundPart).replace(/"/g, '');
                         let display = stopName;
                         let zone = "1";
                         let time = "";
@@ -2430,9 +2457,17 @@ ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj, route
                 const trip = cRoute.trips.find(t => t.spojNum === spojNum) || cRoute.trips[0];
                 if (trip) {
                     const finalStops = trip.stops.map(st => {
-                        let res = resolveStopAudio(st.name, stopMapObj);
+                        const explicitAudio = (st.audio || "").replace(/"/g, '').trim();
+                        const explicitExists = explicitAudio && findExistingAudioFilePath(explicitAudio);
+                        let res = resolveStopAudio(st.name, stopMapObj, { verifyExists: true });
+                        if (!res && !explicitExists) {
+                            res = resolveStopAudio(st.name, stopMapObj);
+                        }
+                        const chosenAudio = explicitExists
+                            ? (res && res.source && res.source.startsWith('local_') ? res.audio : explicitAudio)
+                            : (res ? res.audio : explicitAudio);
                         return {
-                            audio: res ? res.audio : (st.audio || ""),
+                            audio: chosenAudio,
                             name: formatStopForDisplay(st.name),
                             zone: cleanZones(st.zone || "1"),
                             time: st.time || "",
@@ -2447,12 +2482,19 @@ ipcMain.handle('hybrid-get-trip-data', async (event, { tripId, stopMapObj, route
         let finalStops = [];
         const stopMap = stopMapObj;
         for (let gStop of gtfsStops) {
-            let res = resolveStopAudio(gStop.name, stopMap);
+            const explicitAudio = (gStop.audio || "").replace(/"/g, '').trim();
+            const explicitExists = explicitAudio && findExistingAudioFilePath(explicitAudio);
+            let res = resolveStopAudio(gStop.name, stopMap, { verifyExists: true });
+            if (!res && !explicitExists) {
+                res = resolveStopAudio(gStop.name, stopMap);
+            }
             let finalName = formatStopForDisplay(gStop.name);
             let finalZone = gStop.zone;
             let finalTime = gStop.time;
             let finalType = gStop.type;
-            let finalAudio = res ? res.audio : (gStop.audio || "");
+            let finalAudio = explicitExists
+                ? (res && res.source && res.source.startsWith('local_') ? res.audio : explicitAudio)
+                : (res ? res.audio : explicitAudio);
             if (res && res.lineData) {
                 let parts = res.lineData.split('|');
                 const checkAndGet = (key) => { let part = parts.find(p => p.trim().startsWith(key)); if (!part) return null; let colonIdx = part.indexOf(':'); if (colonIdx === -1) return null; let val = part.substring(colonIdx + 1).trim(); if (val === "") return null; return val.replace(/"/g, ''); };
@@ -2710,15 +2752,23 @@ async function getGtfsStopsForTrip(tripId, forceSilent = false) {
         const data = await loadJsonDataAsync(jsonInfo.jsonId);
         const trip = data.find(t => t.spoj === jsonInfo.spojNum);
         if (trip && Array.isArray(trip.zastavky)) {
-            const sStops = trip.zastavky.map(z => ({
-                name: formatStopForDisplay(z.name || z.n || ""),
-                zone: cleanZones(z.zone || z.z || "1"),
-                time: z.time || "",
-                type: z.type || (z.req ? 'z' : 'n'),
-                seq: 0,
-                isPhoneDemand: false,
-                audio: forceSilent ? "" : ((z.snd && z.snd.name) ? z.snd.name : (z.audio || ""))
-            }));
+            const sStops = trip.zastavky.map(z => {
+                const sName = formatStopForDisplay(z.name || z.n || "");
+                let zAudio = forceSilent ? "" : ((z.snd && z.snd.name) ? z.snd.name : (z.audio || ""));
+                if (!forceSilent && !zAudio && sName) {
+                    const fallbackRes = resolveStopAudio(sName, null, { verifyExists: true });
+                    if (fallbackRes && fallbackRes.audio) zAudio = fallbackRes.audio;
+                }
+                return {
+                    name: sName,
+                    zone: cleanZones(z.zone || z.z || "1"),
+                    time: z.time || "",
+                    type: z.type || (z.req ? 'z' : 'n'),
+                    seq: 0,
+                    isPhoneDemand: false,
+                    audio: zAudio
+                };
+            });
             await interpolateMissingTimes(sStops);
             if (forceSilent) sStops.isSilentRoute = true;
             return sStops;

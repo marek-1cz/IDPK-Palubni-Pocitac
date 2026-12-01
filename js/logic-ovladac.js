@@ -47,6 +47,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const processCore = require('process');
+const { pathToFileURL, fileURLToPath } = require('url');
 
 const userDataPath = process.env.APPDATA ? path.join(process.env.APPDATA, 'idpk-palubni-pocitac') : os.homedir();
 const PATH_USERDATA = path.join(userDataPath, 'userdata');
@@ -4496,25 +4497,52 @@ function isSystemUiAudio(relativePath) {
     return low.startsWith('zvuky/hlaseni/') || low.endsWith('/click.wav') || low === 'click.wav' || low.endsWith('/zastavime.wav') || low.endsWith('/gong.wav');
 }
 
+const _OV_AUDIO_EXT_RE = /\.(wav|mp3|ogg|oga|m4a|flac|aac|opus|webm)$/i;
+const _OV_AUDIO_EXTS = ['.wav', '.mp3', '.ogg', '.oga', '.m4a', '.aac', '.flac', '.opus', '.webm'];
+
 function resolveAudioFilePath(relPath) {
     if (!relPath) return '';
-    let cleanRel = String(relPath).replace(/\\/g, '/').trim();
+    let cleanRel = String(relPath).replace(/"/g, '').trim();
+    if (/^file:\/\//i.test(cleanRel)) {
+        const rawUnescaped = cleanRel.replace(/^file:\/\/\/([a-zA-Z]:)/, '$1').replace(/^file:\/\//i, '');
+        try {
+            if (rawUnescaped && fs.existsSync(rawUnescaped)) return rawUnescaped;
+        } catch (_) { }
+        try {
+            const fp = fileURLToPath(cleanRel);
+            if (fp && fs.existsSync(fp)) return fp;
+            cleanRel = fp || rawUnescaped;
+        } catch (_) {
+            cleanRel = rawUnescaped;
+        }
+    } else if (/%[0-9a-f]{2}/i.test(cleanRel)) {
+        try { cleanRel = decodeURIComponent(cleanRel); } catch (_) { }
+    }
+    cleanRel = cleanRel.replace(/\\/g, '/').trim();
     if (cleanRel.includes('=')) {
         cleanRel = cleanRel.split('=')[0].trim();
     }
+    if (!cleanRel) return '';
+    try {
+        if (path.isAbsolute(cleanRel) && fs.existsSync(cleanRel)) return cleanRel;
+    } catch (_) { }
+
     const baseName = path.basename(cleanRel);
     const baseWithoutExt = baseName.replace(/\.[^.]+$/, '');
     const candidateNames = [baseName];
     // Automatická záchrana pro případ zdvojené přípony (např. .m4a.wav -> .m4a nebo .mp3.wav -> .mp3)
-    const strippedDoubleExt = baseName.replace(/\.(mp3|m4a|ogg|flac|aac)\.wav$/i, '.$1');
+    const strippedDoubleExt = baseName.replace(/\.(mp3|m4a|ogg|oga|flac|aac|opus|webm)\.wav$/i, '.$1');
     if (strippedDoubleExt !== baseName) {
         candidateNames.push(strippedDoubleExt);
     }
-    if (!/\.(wav|mp3|ogg|m4a|flac|aac)$/i.test(baseName)) {
-        candidateNames.push(baseName + '.wav', baseName + '.mp3', baseName + '.m4a');
+    if (!_OV_AUDIO_EXT_RE.test(baseName)) {
+        _OV_AUDIO_EXTS.forEach(ext => candidateNames.push(baseName + ext));
     }
-    candidateNames.push(baseWithoutExt + '.wav', baseWithoutExt + '.mp3', baseWithoutExt + '.m4a');
-    if (/\.(mp3|m4a|ogg|flac|aac)$/i.test(baseWithoutExt)) {
+    _OV_AUDIO_EXTS.forEach(ext => {
+        const c = baseWithoutExt + ext;
+        if (!candidateNames.includes(c)) candidateNames.push(c);
+    });
+    if (_OV_AUDIO_EXT_RE.test(baseWithoutExt)) {
         candidateNames.push(baseWithoutExt);
     }
 
@@ -4526,7 +4554,7 @@ function resolveAudioFilePath(relPath) {
     const searchRoots = [uData, uPath, getBasePath(), exeDir, resDir].filter(Boolean);
 
     // Pokud cesta obsahuje podsložku (např. zvuky/hlaseni/ZASTAVIME.wav), hledat nejprve přesnou relativní cestu
-    if (cleanRel.includes('/')) {
+    if (cleanRel.includes('/') && !path.isAbsolute(cleanRel)) {
         const relDir = cleanRel.slice(0, cleanRel.lastIndexOf('/'));
         const relVariants = candidateNames.map(name => path.join(relDir, name));
         for (const root of searchRoots) {
@@ -4538,6 +4566,29 @@ function resolveAudioFilePath(relPath) {
             }
         }
     }
+
+    const versionAudioDirs = [];
+    try {
+        const versionsRoot = path.join(uPath, 'versions');
+        if (fs.existsSync(versionsRoot)) {
+            const vList = fs.readdirSync(versionsRoot)
+                .map(v => {
+                    const full = path.join(versionsRoot, v);
+                    try { return { full, mtime: fs.statSync(full).mtimeMs || 0 }; } catch (_) { return null; }
+                })
+                .filter(Boolean)
+                .sort((a, b) => b.mtime - a.mtime);
+            for (const { full: vDir } of vList) {
+                versionAudioDirs.push(
+                    path.join(vDir, 'zvuky', 'zastavky'),
+                    path.join(vDir, 'resources', 'zvuky', 'zastavky'),
+                    path.join(vDir, 'zvuky', 'hlaseni'),
+                    path.join(vDir, 'zvuky'),
+                    path.join(vDir, 'sounds')
+                );
+            }
+        }
+    } catch (_) { }
 
     const candidateFolders = [
         path.join(uData, 'zvuky', 'zastavky'),
@@ -4551,13 +4602,15 @@ function resolveAudioFilePath(relPath) {
         path.join(uPath, 'sounds'),
         uPath,
         path.join(getBasePath(), 'zvuky', 'zastavky'),
+        path.join(getBasePath(), 'zvuky', 'hlaseni'),
         path.join(getBasePath(), 'zvuky'),
         getBasePath(),
         exeDir ? path.join(exeDir, 'zvuky', 'zastavky') : '',
         exeDir ? path.join(exeDir, 'zvuky') : '',
         resDir ? path.join(resDir, 'zvuky', 'zastavky') : '',
-        resDir ? path.join(resDir, 'zvuky') : ''
-    ].filter(Boolean);
+        resDir ? path.join(resDir, 'zvuky') : '',
+        ...versionAudioDirs
+    ].filter((d, i, arr) => d && arr.indexOf(d) === i);
 
     for (const folder of candidateFolders) {
         for (const name of candidateNames) {
@@ -4567,6 +4620,18 @@ function resolveAudioFilePath(relPath) {
             } catch (_) {}
         }
     }
+
+    // Fallback pro rozdíly ve velikosti písmen / NFC vs NFD diakritice v názvech uživatelských souborů
+    const candLowers = new Set(candidateNames.map(n => n.normalize('NFC').toLowerCase()));
+    for (const folder of candidateFolders) {
+        try {
+            if (!fs.existsSync(folder)) continue;
+            const entries = fs.readdirSync(folder);
+            const hit = entries.find(e => candLowers.has(e.normalize('NFC').toLowerCase()));
+            if (hit) return path.join(folder, hit);
+        } catch (_) {}
+    }
+
     return path.join(getBasePath(), cleanRel);
 }
 
@@ -4580,7 +4645,13 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         return;
     }
     const resolvedPath = resolveAudioFilePath(relativePath);
-    let absolutePath = "file:///" + resolvedPath.replace(/\\/g, '/'); 
+    const fileExistsOnDisk = Boolean(resolvedPath && fs.existsSync(resolvedPath));
+    let absolutePath = '';
+    try {
+        absolutePath = pathToFileURL(resolvedPath).href;
+    } catch (_) {
+        absolutePath = "file:///" + resolvedPath.replace(/\\/g, '/');
+    }
     let settled = false;
     const finishItem = () => {
         if (settled) return;
@@ -4596,24 +4667,21 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         audioPlayer.pause();
         audioPlayer.currentTime = 0;
     } catch (_) {}
-    audioPlayer.src = absolutePath; 
-    try { audioPlayer.load(); } catch (_) {}
-    
-    audioPlayer.onended = () => finishItem(); 
     
     const reportDirectAudioError = (isCodecError) => {
         if (settled) return;
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
         let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
         const isSys = isSystemUiAudio(relativePath);
-        const fileName = relativePath.split('/').pop();
+        const fileName = String(relativePath || '').split('/').pop();
         let stopName = window.currentAnnouncingStopName || "Neznámá zastávka";
+        const codecFail = Boolean(isCodecError || fileExistsOnDisk);
         let errMsg = isSys
-            ? (isCodecError
+            ? (codecFail
                 ? `Nelze přehrát systémový zvuk (${relativePath}): chybný formát/kodek`
                 : `Chybí fyzický systémový zvukový soubor: ${relativePath}`)
-            : (isCodecError
-                ? `Nelze přehrát zvuk (chybný formát/kodek) pro zastávku [${stopName}]: ${fileName}`
+            : (codecFail
+                ? `Zvukový soubor [${fileName}] pro zastávku [${stopName}] na disku existuje, ale nelze přehrát (poškozený soubor nebo nepodporovaný formát např. WMA).`
                 : `U zastávky [${stopName}] chybí fyzický zvukový soubor ve složce zvuky/zastavky: ${fileName}`);
 
         debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
@@ -4638,7 +4706,16 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         finishItem();
     };
 
-    audioPlayer.onerror = () => reportDirectAudioError(false);
+    if (!fileExistsOnDisk) {
+        reportDirectAudioError(false);
+        return;
+    }
+
+    audioPlayer.src = absolutePath; 
+    try { audioPlayer.load(); } catch (_) {}
+    
+    audioPlayer.onended = () => finishItem(); 
+    audioPlayer.onerror = () => reportDirectAudioError(true);
 
     audioPlayer.play().catch(() => reportDirectAudioError(true)); 
 };

@@ -2413,7 +2413,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   const annOf = (l) => (l && Array.isArray(l.stops) ? l.stops.filter((s) => s && s.snd).length : 0);
 
   /* ---------- zvuk: kontrola délky, přehrání ---------- */
-  const isAudio = (f) => /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|wma)$/i.test(f.name) || (f.type || '').startsWith('audio/');
+  const isWmaAudio = (f) => Boolean(f && (/\.wma$/i.test(f.name || '') || /wma|x-ms-wma/i.test(f.type || '')));
+  const isAudio = (f) => !isWmaAudio(f) && (/\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|webm)$/i.test(f.name || '') || (f.type || '').startsWith('audio/'));
   function audioInfo(f) {
     return new Promise((res) => {
       let done = false; const fin = (d, u) => { if (!done) { done = true; res({ dur: d, url: u }); } };
@@ -2421,7 +2422,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     });
   }
   async function attachSound(stop, f) {
-    if (!isAudio(f)) { toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG, M4A nebo FLAC.'); return false; }
+    if (isWmaAudio(f)) { toast('err', 'Formát WMA není podporován', 'Přehrávač v aplikaci WMA nepodporuje. Převeďte zvuk do MP3, WAV, OGG nebo M4A.', 7000); return false; }
+    if (!isAudio(f)) { toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG, M4A, FLAC nebo OPUS.'); return false; }
     const i = await audioInfo(f);
     if (i.dur != null && i.dur > MAXS + 0.05) { toast('err', 'Hlášení je příliš dlouhé', f.name + ' má ' + fmtDur(i.dur) + '. Maximum je ' + MAXS + ' s.', 6000); return false; }
     stop.snd = { name: f.name, dur: i.dur, url: i.url }; emit('sound-add', { file: f, stop: stop.n, stopRef: stop }); return true;
@@ -3483,7 +3485,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   sysFi.onchange = async () => {
     const f = sysFi.files[0]; sysFi.value = '';
     if (!f || !sysFiTarget) return;
-    if (!isAudio(f)) return toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV nebo OGG.');
+    if (isWmaAudio(f)) return toast('err', 'Formát WMA není podporován', 'Převeďte zvuk do MP3, WAV, OGG nebo M4A.');
+    if (!isAudio(f)) return toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG nebo M4A.');
     const i = await audioInfo(f);
     E.general_sounds = E.general_sounds || {};
     E.general_sounds[sysFiTarget] = E.general_sounds[sysFiTarget] || {};
