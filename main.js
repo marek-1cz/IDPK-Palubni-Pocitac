@@ -404,7 +404,12 @@ function createController() {
     loadWindowFile(controllerWindow, 'ovladac.html');
     controllerWindow.on('closed', () => {
         closeAllGameWindows();
-        app.quit();
+        if (pendingStatsPromise || _quitStatsFlushed) {
+            app.quit();
+        } else {
+            // Krátké zpoždění, aby stihla dorazit IPC zpráva save-stats-on-close z beforeunload
+            setTimeout(() => app.quit(), 250);
+        }
     });
 }
 
@@ -555,13 +560,14 @@ function sendStatsToBackend(data) {
                     'Content-Type': 'application/json',
                     'Content-Length': Buffer.byteLength(payload)
                 },
-                timeout: 3000
+                timeout: 3500
             }, (res) => {
                 res.resume();
+                log.info(`[STATS] Server odpověděl HTTP ${res.statusCode} pro linku ${data.line} (${(data.stops || []).length} zastávek)`);
                 resolve();
             });
-            req.on('error', () => resolve());
-            req.on('timeout', () => { req.destroy(); resolve(); });
+            req.on('error', (err) => { log.warn('[STATS] Chyba odeslání:', err && err.message); resolve(); });
+            req.on('timeout', () => { log.warn('[STATS] Timeout odeslání statistik'); req.destroy(); resolve(); });
             req.write(payload);
             req.end();
         } catch (e) {

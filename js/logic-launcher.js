@@ -3287,27 +3287,43 @@ function ensureLineSoundsSyncedToApp(line) {
     }
 
     const resolveExistingSource = (rawName, rawUrl) => {
+        let zeroFallback = null;
+        const classifyFile = (p) => {
+            try {
+                if (!p || !fs.existsSync(p)) return null;
+                const st = fs.statSync(p);
+                if (!st.isFile()) return null;
+                if (st.size > 0) return p;
+                if (!zeroFallback) zeroFallback = p;
+            } catch (_) { }
+            return null;
+        };
         if (rawUrl && String(rawUrl).startsWith('file://')) {
             const rawUnescaped = String(rawUrl).replace(/^file:\/\/\/([a-zA-Z]:)/, '$1').replace(/^file:\/\//i, '');
-            try { if (rawUnescaped && fs.existsSync(rawUnescaped) && fs.statSync(rawUnescaped).isFile()) return rawUnescaped; } catch (_) { }
+            const r1 = classifyFile(rawUnescaped);
+            if (r1) return r1;
             try {
                 const fp = fileURLToPath(String(rawUrl));
-                if (fp && fs.existsSync(fp) && fs.statSync(fp).isFile()) return fp;
+                const r2 = classifyFile(fp);
+                if (r2) return r2;
             } catch (_) { }
         }
         const base = rawName ? path.basename(String(rawName).trim()) : '';
-        if (!base) return null;
+        if (!base) return zeroFallback;
         for (const dir of candidateDirs) {
             if (!dir || !fs.existsSync(dir)) continue;
-            const p = path.join(dir, base);
-            if (fs.existsSync(p)) return p;
+            const rExact = classifyFile(path.join(dir, base));
+            if (rExact) return rExact;
             try {
                 const targetLow = base.normalize('NFC').toLowerCase();
                 const hit = fs.readdirSync(dir).find(f => f.normalize('NFC').toLowerCase() === targetLow);
-                if (hit) return path.join(dir, hit);
+                if (hit) {
+                    const rHit = classifyFile(path.join(dir, hit));
+                    if (rHit) return rHit;
+                }
             } catch (_) { }
         }
-        return null;
+        return zeroFallback;
     };
 
     const syncOne = (sndObj, fallbackName, stopLabel) => {
@@ -3326,7 +3342,7 @@ function ensureLineSoundsSyncedToApp(line) {
             try {
                 if (path.resolve(srcPath) !== path.resolve(dest)) {
                     const srcSz = fs.statSync(srcPath).size;
-                    if (!fs.existsSync(dest) || fs.statSync(dest).size !== srcSz) {
+                    if (srcSz > 0 && (!fs.existsSync(dest) || fs.statSync(dest).size !== srcSz)) {
                         fs.copyFileSync(srcPath, dest);
                     }
                 }

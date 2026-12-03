@@ -273,6 +273,9 @@ let isStatsActive = false;
 // SYSTÉM PRO STATISTIKY LINEK A ZASTÁVEK
 // ==========================================
 window.initStatsTracking = function() {
+    if (isStatsActive && statsAnnouncedStops.length > 0) {
+        window.submitStats();
+    }
     statsStartTime = Date.now();
     statsAnnouncedStops = [];
     statsUniqueStopsCount = 0;
@@ -336,7 +339,7 @@ window.prepareStatsPayload = function() {
     };
 };
 
-window.submitStats = function() {
+window.submitStats = function(fromUnload = false) {
     let payload = window.prepareStatsPayload();
     if (!payload) {
         isStatsActive = false;
@@ -360,12 +363,15 @@ window.submitStats = function() {
         }
     } catch(e) {}
 
-    // 2. Pokud nejsme v Electronu s IPC, odesíláme přes navigator.sendBeacon
-    if (!dispatched) {
+    // 2. Při zavírání okna poslat současně i sendBeacon se stejným trip_uid (server deduplikuje),
+    // aby se statistiky neztratily při závodě mezi beforeunload a uzavřením okna
+    if (fromUnload || !dispatched) {
         try {
             if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
                 const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-                dispatched = navigator.sendBeacon(`${API_BASE}/api/submit_stats`, blob);
+                if (navigator.sendBeacon(`${API_BASE}/api/submit_stats`, blob)) {
+                    dispatched = true;
+                }
             }
         } catch(e) {}
     }
@@ -798,7 +804,7 @@ function safeGetHWID() {
 }
 
 window.addEventListener('beforeunload', () => {
-    window.submitStats(); // Záznam statistik při vypnutí (odešle se pouze 1x)
+    window.submitStats(true); // Záznam statistik při vypnutí (IPC + sendBeacon se stejným UID)
     if (!appState.startsWith('LOGIN') && appState !== 'LOCKED' && storedDiscordId) {
         fetchBlesk(`${API_BASE}/api/app_ping`, { 
             method: 'POST', 
@@ -3727,6 +3733,9 @@ window.smartButtonAction = function() {
             window.sendDataToPanel(true); 
             routeData.realStopIndex++; 
             window.updateDriveUI(); 
+            if (window.isAtEndOfRoute()) {
+                window.submitStats();
+            }
         } else { 
             drivePhase = 1; 
             window.sendDataToPanel(true); 
@@ -4577,16 +4586,26 @@ function resolveAudioFilePath(relPath) {
     const resDir = (() => { try { return process.resourcesPath || ''; } catch (_) { return ''; } })();
     const searchRoots = [uData, uPath, getBasePath(), exeDir, resDir].filter(Boolean);
 
+    let emptyFallback = null;
+    const acceptFile = (p) => {
+        try {
+            if (!p || !fs.existsSync(p)) return null;
+            const st = fs.statSync(p);
+            if (!st.isFile()) return null;
+            if (st.size > 0) return p;
+            if (!emptyFallback) emptyFallback = p;
+        } catch (_) {}
+        return null;
+    };
+
     // Pokud cesta obsahuje podsložku (např. zvuky/hlaseni/ZASTAVIME.wav), hledat nejprve přesnou relativní cestu
     if (cleanRel.includes('/') && !path.isAbsolute(cleanRel)) {
         const relDir = cleanRel.slice(0, cleanRel.lastIndexOf('/'));
         const relVariants = candidateNames.map(name => path.join(relDir, name));
         for (const root of searchRoots) {
             for (const relVar of relVariants) {
-                const directPath = path.join(root, relVar);
-                try {
-                    if (fs.existsSync(directPath)) return directPath;
-                } catch (_) {}
+                const hit = acceptFile(path.join(root, relVar));
+                if (hit) return hit;
             }
         }
     }
@@ -4638,10 +4657,8 @@ function resolveAudioFilePath(relPath) {
 
     for (const folder of candidateFolders) {
         for (const name of candidateNames) {
-            const p = path.join(folder, name);
-            try {
-                if (fs.existsSync(p)) return p;
-            } catch (_) {}
+            const p = acceptFile(path.join(folder, name));
+            if (p) return p;
         }
     }
 
@@ -4652,11 +4669,41 @@ function resolveAudioFilePath(relPath) {
             if (!fs.existsSync(folder)) continue;
             const entries = fs.readdirSync(folder);
             const hit = entries.find(e => candLowers.has(e.normalize('NFC').toLowerCase()));
-            if (hit) return path.join(folder, hit);
+            if (hit) {
+                const p = acceptFile(path.join(folder, hit));
+                if (p) return p;
+            }
         } catch (_) {}
     }
 
-    return path.join(getBasePath(), cleanRel);
+    return emptyFallback || path.join(getBasePath(), cleanRel);
+}
+
+function inspectAudioFileHeader(filePath) {
+    try {
+        if (!filePath || !fs.existsSync(filePath)) return { exists: false, size: 0, format: 'chybí' };
+        const st = fs.statSync(filePath);
+        if (!st.isFile()) return { exists: false, size: 0, format: 'není soubor' };
+        if (st.size === 0) return { exists: true, size: 0, format: 'prázdný soubor 0 B' };
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(Math.min(16, st.size));
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        fs.closeSync(fd);
+        const h = buf.subarray(0, n);
+        const ascii = h.toString('utf8');
+        let format = 'neznámá data';
+        if (ascii.startsWith('ID3') || (n >= 2 && h[0] === 0xFF && (h[1] & 0xE0) === 0xE0)) format = 'MP3';
+        else if (ascii.startsWith('RIFF') && h.subarray(8, 12).toString('ascii') === 'WAVE') format = 'WAV';
+        else if (ascii.startsWith('OggS')) format = 'OGG';
+        else if (ascii.startsWith('fLaC')) format = 'FLAC';
+        else if (n >= 8 && h.subarray(4, 8).toString('ascii') === 'ftyp') format = 'MP4/M4A';
+        else if (n >= 4 && h[0] === 0x30 && h[1] === 0x26 && h[2] === 0xB2 && h[3] === 0x75) format = 'WMA/ASF (nepodporováno)';
+        else if (n >= 4 && h[0] === 0x1A && h[1] === 0x45 && h[2] === 0xDF && h[3] === 0xA3) format = 'WebM/Matroska';
+        else if (/^\s*</i.test(ascii)) format = 'HTML/XML text místo audia';
+        return { exists: true, size: st.size, format };
+    } catch (_) {
+        return { exists: Boolean(filePath && fs.existsSync(filePath)), size: -1, format: 'nelze přečíst' };
+    }
 }
 
 // --- OPRAVENÁ DETEKCE CHYBEJÍCÍCH ZVUKŮ S ODESLÁNÍM DO DISCORDU ---
@@ -4677,9 +4724,18 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         absolutePath = "file:///" + resolvedPath.replace(/\\/g, '/');
     }
     let settled = false;
+    let activeBlobUrl = null;
+    let triedBlobFallback = false;
+    const revokeActiveBlob = () => {
+        if (activeBlobUrl) {
+            try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+            activeBlobUrl = null;
+        }
+    };
     const finishItem = () => {
         if (settled) return;
         settled = true;
+        revokeActiveBlob();
         if (typeof window.updateAudioStatusIndicator === 'function') window.updateAudioStatusIndicator();
         if (fromQueue) {
             isPlayingQueue = false;
@@ -4688,11 +4744,13 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
     };
 
     try {
+        audioPlayer.onended = null;
+        audioPlayer.onerror = null;
         audioPlayer.pause();
         audioPlayer.currentTime = 0;
     } catch (_) {}
     
-    const reportDirectAudioError = (isCodecError) => {
+    const reportDirectAudioError = (isCodecError, mediaErrCode = 0) => {
         if (settled) return;
         let dId = localStorage.getItem('discordId') || storedDiscordId || "Neznámý";
         let nick = localStorage.getItem('discordNick') || window._resolvedDiscordNick || "Neznámý";
@@ -4700,12 +4758,16 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         const fileName = String(relativePath || '').split('/').pop();
         let stopName = window.currentAnnouncingStopName || "Neznámá zastávka";
         const codecFail = Boolean(isCodecError || fileExistsOnDisk);
+        const info = fileExistsOnDisk ? inspectAudioFileHeader(resolvedPath) : null;
+        const diag = info
+            ? ` [${info.size >= 0 ? info.size + ' B' : '?'}, hlavička: ${info.format}${mediaErrCode ? ', kód ' + mediaErrCode : ''}]`
+            : '';
         let errMsg = isSys
             ? (codecFail
-                ? `Nelze přehrát systémový zvuk (${relativePath}): chybný formát/kodek`
+                ? `Nelze přehrát systémový zvuk (${relativePath}): chybný formát/kodek${diag}`
                 : `Chybí fyzický systémový zvukový soubor: ${relativePath}`)
             : (codecFail
-                ? `Zvukový soubor [${fileName}] pro zastávku [${stopName}] na disku existuje, ale nelze přehrát (poškozený soubor nebo nepodporovaný formát např. WMA).`
+                ? `Zvukový soubor [${fileName}] pro zastávku [${stopName}] na disku existuje, ale nelze přehrát (poškozený soubor nebo nepodporovaný formát např. WMA).${diag}`
                 : `U zastávky [${stopName}] chybí fyzický zvukový soubor ve složce zvuky/zastavky: ${fileName}`);
 
         debugLog("<span style='color:#e74c3c;'>[CHYBA LINKY " + routeData.line + "] " + errMsg + "</span>");
@@ -4735,13 +4797,47 @@ window.playDirectAudio = function(relativePath, fromQueue = false) {
         return;
     }
 
+    let phaseToken = {};
+    const handleFailure = (code, expectedToken) => {
+        if (settled || expectedToken !== phaseToken) return;
+        if (!triedBlobFallback) {
+            triedBlobFallback = true;
+            const blobToken = {};
+            phaseToken = blobToken;
+            try {
+                const st = fs.statSync(resolvedPath);
+                if (st.isFile() && st.size > 0 && st.size < 25 * 1024 * 1024) {
+                    const buf = fs.readFileSync(resolvedPath);
+                    activeBlobUrl = URL.createObjectURL(new Blob([buf]));
+                    audioPlayer.onended = () => { if (phaseToken === blobToken) finishItem(); };
+                    audioPlayer.onerror = () => { if (phaseToken === blobToken) reportDirectAudioError(true, (audioPlayer.error && audioPlayer.error.code) || code || 0); };
+                    audioPlayer.src = activeBlobUrl;
+                    try { audioPlayer.load(); } catch (_) {}
+                    audioPlayer.play().catch((err) => {
+                        if (err && err.name === 'AbortError') return;
+                        setTimeout(() => {
+                            if (!settled && phaseToken === blobToken) {
+                                reportDirectAudioError(true, (audioPlayer.error && audioPlayer.error.code) || code || 0);
+                            }
+                        }, 60);
+                    });
+                    return;
+                }
+            } catch (_) {}
+        }
+        reportDirectAudioError(true, code || (audioPlayer.error && audioPlayer.error.code) || 0);
+    };
+
+    const fileToken = phaseToken;
+    audioPlayer.onended = () => { if (phaseToken === fileToken) finishItem(); }; 
+    audioPlayer.onerror = () => handleFailure(audioPlayer.error && audioPlayer.error.code, fileToken);
     audioPlayer.src = absolutePath; 
     try { audioPlayer.load(); } catch (_) {}
-    
-    audioPlayer.onended = () => finishItem(); 
-    audioPlayer.onerror = () => reportDirectAudioError(true);
 
-    audioPlayer.play().catch(() => reportDirectAudioError(true)); 
+    audioPlayer.play().catch((err) => {
+        if (err && err.name === 'AbortError') return;
+        setTimeout(() => handleFailure(audioPlayer.error && audioPlayer.error.code, fileToken), 60);
+    }); 
 };
 
 window.updateAudioStatusIndicator = function() {

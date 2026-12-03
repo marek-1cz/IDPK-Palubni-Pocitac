@@ -2417,15 +2417,42 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   const isAudio = (f) => !isWmaAudio(f) && (/\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|webm)$/i.test(f.name || '') || (f.type || '').startsWith('audio/'));
   function audioInfo(f) {
     return new Promise((res) => {
-      let done = false; const fin = (d, u) => { if (!done) { done = true; res({ dur: d, url: u }); } };
-      try { const u = URL.createObjectURL(f), a = new Audio(); a.preload = 'metadata'; a.onloadedmetadata = () => fin(isFinite(a.duration) ? a.duration : null, u); a.onerror = () => fin(null, u); a.src = u; setTimeout(() => fin(null, u), 2500); } catch (e) { fin(null, null); }
+      let done = false;
+      const fin = (d, u, err = false, errCode = 0) => {
+        if (!done) {
+          done = true;
+          if (err && u) { try { URL.revokeObjectURL(u); } catch (_) {} }
+          res({ dur: d, url: err ? null : u, error: Boolean(err), errCode: errCode || 0 });
+        }
+      };
+      try {
+        const u = URL.createObjectURL(f), a = new Audio();
+        a.preload = 'metadata';
+        a.onloadedmetadata = () => fin(isFinite(a.duration) ? a.duration : null, u, false, 0);
+        a.onerror = () => fin(null, u, true, (a.error && a.error.code) || 4);
+        a.src = u;
+        setTimeout(() => fin(null, u, false, 0), 2500);
+      } catch (e) { fin(null, null, true, 4); }
     });
   }
-  async function attachSound(stop, f) {
-    if (isWmaAudio(f)) { toast('err', 'Formát WMA není podporován', 'Přehrávač v aplikaci WMA nepodporuje. Převeďte zvuk do MP3, WAV, OGG nebo M4A.', 7000); return false; }
-    if (!isAudio(f)) { toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG, M4A, FLAC nebo OPUS.'); return false; }
+  async function readValidatedAudio(f, checkMaxDur = true) {
+    const reject = (kind, title, msg, durMs = 6000) => {
+      if (f) f._audioRejectReason = title;
+      toast(kind, title, msg, durMs);
+      if (typeof addLauncherLog === 'function') addLauncherLog('err', 'Zvuky', `Soubor „${(f && f.name) || '?'}“ odmítnut`, msg);
+      return null;
+    };
+    if (isWmaAudio(f)) return reject('err', 'Formát WMA není podporován', 'Přehrávač v aplikaci WMA nepodporuje. Převeďte zvuk do MP3, WAV, OGG nebo M4A.', 7000);
+    if (!isAudio(f)) return reject('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG, M4A, FLAC nebo OPUS.', 5000);
+    if (typeof f.size === 'number' && f.size === 0) return reject('err', 'Prázdný zvukový soubor (0 B)', `Soubor „${f.name}“ má velikost 0 bajtů a nelze ho přehrát. Vygenerujte nebo uložte ho znovu.`, 7500);
     const i = await audioInfo(f);
-    if (i.dur != null && i.dur > MAXS + 0.05) { toast('err', 'Hlášení je příliš dlouhé', f.name + ' má ' + fmtDur(i.dur) + '. Maximum je ' + MAXS + ' s.', 6000); return false; }
+    if (i.error) return reject('err', 'Poškozený nebo nečitelný zvukový soubor', `Soubor „${f.name}“ přehrávač nedokáže dekódovat (poškozený MP3/WAV nebo skrytý jiný formát, kód ${i.errCode || 4}). Převeďte ho znovu do standardního MP3 nebo WAV.`, 8500);
+    if (checkMaxDur && i.dur != null && i.dur > MAXS + 0.05) return reject('err', 'Hlášení je příliš dlouhé', f.name + ' má ' + fmtDur(i.dur) + '. Maximum je ' + MAXS + ' s.', 6000);
+    return i;
+  }
+  async function attachSound(stop, f) {
+    const i = await readValidatedAudio(f, true);
+    if (!i) return false;
     stop.snd = { name: f.name, dur: i.dur, url: i.url }; emit('sound-add', { file: f, stop: stop.n, stopRef: stop }); return true;
   }
   let curAudio = null, curSnd = null;
@@ -3485,9 +3512,8 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
   sysFi.onchange = async () => {
     const f = sysFi.files[0]; sysFi.value = '';
     if (!f || !sysFiTarget) return;
-    if (isWmaAudio(f)) return toast('err', 'Formát WMA není podporován', 'Převeďte zvuk do MP3, WAV, OGG nebo M4A.');
-    if (!isAudio(f)) return toast('warn', 'Nepodporovaný formát', 'Použijte MP3, WAV, OGG nebo M4A.');
-    const i = await audioInfo(f);
+    const i = await readValidatedAudio(f, false);
+    if (!i) return;
     E.general_sounds = E.general_sounds || {};
     E.general_sounds[sysFiTarget] = E.general_sounds[sysFiTarget] || {};
     E.general_sounds[sysFiTarget].snd = { name: f.name, dur: i.dur, url: i.url };
@@ -3521,9 +3547,15 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
     const remainingFiles = [];
     const validFiles = [];
     for (const f of files) {
-      if (!isAudio(f)) {
+      if (isWmaAudio(f)) {
+        skipped.push(`${f.name}: WMA není podporován`);
+        addLauncherLog('err', 'Zvuky', `Soubor „${f.name}“ přeskočen`, 'Formát WMA není podporován (převeďte do MP3, WAV, OGG nebo M4A).');
+      } else if (!isAudio(f)) {
         skipped.push(`${f.name}: nepodporovaný formát souboru`);
         addLauncherLog('warn', 'Zvuky', `Soubor „${f.name}“ přeskočen`, 'Nepodporovaný formát (povoleno MP3, WAV, OGG, M4A, AAC, FLAC).');
+      } else if (typeof f.size === 'number' && f.size === 0) {
+        skipped.push(`${f.name}: prázdný soubor (0 B)`);
+        addLauncherLog('err', 'Zvuky', `Soubor „${f.name}“ přeskočen`, 'Soubor má velikost 0 B a nejde přehrát.');
       } else {
         validFiles.push(f);
       }
@@ -3542,6 +3574,10 @@ const CONFIG = { DEMO: false, REDUCED_FX: false };
           used.add(bestStop.id);
           byName++;
           addLauncherLog('ok', 'Zvuky', `Soubor „${f.name}“ → [${bestStop.n}]`, `Přiřazeno chytrou shodou názvu (skóre ${bestScore}).`);
+          continue;
+        }
+        if (f._audioRejectReason) {
+          skipped.push(`${f.name}: ${f._audioRejectReason}`);
           continue;
         }
       }
