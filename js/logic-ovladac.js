@@ -2425,6 +2425,8 @@ window.scheduleClassicAuto = function() {
 window.manualContinueTrip = function() {
     window.playClick();
     window.submitStats(); // Záznam statistik
+    currentHybridTemplate = null;
+    if (routeData) routeData.customSounds = null;
     
     if(window.autoContinueTimeout) { 
         clearTimeout(window.autoContinueTimeout); 
@@ -2661,7 +2663,7 @@ window.autoStartRandomTrip = async function() {
         routeData.linkospojCode = responseObj.linkospojCode;
         routeData.destination = responseObj.destination; 
         routeData.stops = responseObj.stops;
-        routeData.customSounds = responseObj.customSounds || routeData.customSounds || null;
+        routeData.customSounds = responseObj.customSounds || null;
         routeData.realStopIndex = 0; 
         routeData.previewStopIndex = 0; 
         drivePhase = 0;
@@ -3556,6 +3558,8 @@ window.finalizeTripSelection = function(tripId, destination, tripNumber) {
 };
 
 window.startIdpkRide = function(tripId, destination, tripNumber) { 
+    currentHybridTemplate = null;
+    if (routeData) routeData.customSounds = null;
     isSystemLoading = true; 
     let l = document.getElementById('loadingScreen'); 
     if(l) l.style.display = 'flex'; 
@@ -3620,6 +3624,8 @@ window.startIdpkRide = function(tripId, destination, tripNumber) {
 };
 
 window.switchToLinkospojScreen = function() {
+    currentHybridTemplate = null;
+    if (routeData) routeData.customSounds = null;
 
     const mk = document.getElementById('main-keypad');
     if (mk) mk.style.display = 'none';
@@ -3959,6 +3965,8 @@ window.parseRouteData = function(text) {
 
 window.endRide = function() { 
     window.submitStats(); // Záznam statistik
+    currentHybridTemplate = null;
+    if (routeData) routeData.customSounds = null;
     stopPressed = false;
     ipcRenderer.send('broadcast-stop-state', false);
     window.updateStopVisuals();
@@ -4607,6 +4615,23 @@ function resolveAudioFilePath(relPath) {
                 const hit = acceptFile(path.join(root, relVar));
                 if (hit) return hit;
             }
+        }
+        // Systémová hlášení (zvuky/hlaseni/PZ.wav, ZZ.wav, KZ.wav, GONG.wav...) se nikdy nesmí přepsat uživatelskými soubory ze složek sounds/ nebo zvuky/zastavky/
+        if (cleanRel.toLowerCase().startsWith('zvuky/hlaseni/')) {
+            try {
+                const versionsRoot = path.join(uPath, 'versions');
+                if (fs.existsSync(versionsRoot)) {
+                    for (const v of fs.readdirSync(versionsRoot)) {
+                        for (const sub of [path.join(versionsRoot, v, 'zvuky', 'hlaseni'), path.join(versionsRoot, v, 'resources', 'zvuky', 'hlaseni')]) {
+                            for (const cand of candidateNames) {
+                                const hit = acceptFile(path.join(sub, cand));
+                                if (hit) return hit;
+                            }
+                        }
+                    }
+                }
+            } catch (_) {}
+            return emptyFallback || path.join(getBasePath(), cleanRel);
         }
     }
 
