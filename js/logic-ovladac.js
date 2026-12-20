@@ -2949,6 +2949,7 @@ window.renderLinkList = function() {
         let cleanName = rawLeft.replace(/_auto-BETA/i, '').replace(/_auto/i, '').replace(/-BETA/i, '').replace(/_custom/i, '').replace(/^comm_/i, '');
         let isBeta = file.toUpperCase().includes('BETA');
         let routeName = parts[1] ? parts[1].trim() : "";
+        if (typeof formatStopName === 'function') routeName = formatStopName(routeName);
         
         html += `<div class="link-suggestion-item ${isSelected}" onclick="window.selectListItem(${index})">`;
         html += `<span class="lsi-badge${isComm ? ' comm' : (isOwn ? ' own' : (isBeta ? ' beta' : ''))}">${cleanName.toUpperCase()}</span>`;
@@ -5237,6 +5238,7 @@ window.renderSmartLinkList = function(query, mode = 'LINKOSPOJ') {
         const isComm = isCommunityLine(orig);
         const isOwn = isOwnLine(orig);
         let routeName = orig.includes('|') ? orig.split('|')[1].trim() : '';
+        if (typeof formatStopName === 'function') routeName = formatStopName(routeName);
         let cleanBadge = stripAutoTags(orig).split('|')[0].replace(/_custom/i, '').replace(/^comm_/i, '').trim().toUpperCase();
         if (!routeName) {
             routeName = isComm ? 'Komunitní linka' : (isOwn ? 'Vlastní úprava linky' : `Linka ${cleanBadge}`);

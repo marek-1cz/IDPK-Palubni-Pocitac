@@ -850,9 +850,16 @@ ipcMain.handle('get-link-files', async () => {
                         }
                     }
                     if (!dest && firstStop) {
-                        dest = (lastStop && lastStop !== firstStop) ? `${firstStop} – ${lastStop}` : firstStop;
+                        dest = (lastStop && lastStop !== firstStop) ? `${firstStop} → ${lastStop}` : firstStop;
                     }
                 } catch (_) { }
+
+                // Vždy přednostně zobrazit celou trasu odkud → kam
+                if (firstStop && lastStop && firstStop !== lastStop) {
+                    dest = `${firstStop} → ${lastStop}`;
+                } else if (firstStop) {
+                    dest = firstStop;
+                }
 
                 // Bezpečnostní pojistka: název nikdy nesmí zůstat prázdný
                 if (!dest) {

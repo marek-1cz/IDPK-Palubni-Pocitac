@@ -325,5 +325,6 @@ function formatStopName(rawName) {
     if(!rawName) return ""; 
     let clean = rawName.replace(/,,/g, ', ').replace(/,/g, ', ').replace(/\s+/g, ' ').trim(); 
     if(clean.startsWith(', ')) clean = clean.substring(2); 
+    clean = clean.replace(/autobusová stanice/i, 'aut. st.').replace(/Autobusová stanice/i, 'Aut. st.').replace(/železniční stanice/i, 'žel. st.').replace(/Železniční stanice/i, 'Žel. st.'); 
     return clean; 
 }
